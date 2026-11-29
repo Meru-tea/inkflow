@@ -58,6 +58,17 @@ export function isIncipientTouchGesture(g:{pointerType?:string;points:Point[];st
   return true;
 }
 
+export function computeZoomScrollDelta(
+  beforeSheet:{left:number;top:number;width:number;height:number},
+  afterSheet:{left:number;top:number;width:number;height:number},
+  beforeAnchor:[number,number],
+  afterAnchor:[number,number]=beforeAnchor,
+):{dx:number;dy:number}{
+  const u=beforeSheet.width>0?(beforeAnchor[0]-beforeSheet.left)/beforeSheet.width:0.5;
+  const v=beforeSheet.height>0?(beforeAnchor[1]-beforeSheet.top)/beforeSheet.height:0.5;
+  return{dx:afterSheet.left+u*afterSheet.width-afterAnchor[0],dy:afterSheet.top+v*afterSheet.height-afterAnchor[1]};
+}
+
 export class PenbookView extends TextFileView {
   book:Notebook=newBook();index=0;valid=false;raw='';
   get infinite(){return isInfiniteBook(this.book);}
@@ -208,7 +219,7 @@ export class PenbookView extends TextFileView {
     this.contextWrap=this.contextRow.createDiv('pb-toolbar-wrap pb-context-wrap');this.contextEl=this.contextWrap.createDiv('pb-tool-context');this.contextEl.setAttribute('role','toolbar');this.contextEl.setAttribute('aria-label','当前工具设置');
     this.contextEl.addEventListener('scroll',()=>this.updateToolbarEdges(),{passive:true});this.contextEl.addEventListener('wheel',e=>{if(Math.abs(e.deltaY)>Math.abs(e.deltaX)&&this.contextEl.scrollWidth>this.contextEl.clientWidth){e.preventDefault();this.contextEl.scrollLeft+=e.deltaY;}},{passive:false});
     this.drawToolbar();
-    const workspace=this.root.createDiv('pb-workspace');this.sidebar=workspace.createDiv('pb-sidebar');this.stage=workspace.createDiv('pb-stage');this.stage.toggleClass('pb-infinite',this.infinite);this.stage.toggleClass('pb-space-pan',this.infinite&&this.spacePanning);this.pagesEl=this.stage.createDiv('pb-pages');this.footer=this.root.createDiv('pb-footer');
+    const workspace=this.root.createDiv('pb-workspace');this.sidebar=workspace.createDiv('pb-sidebar');this.stage=workspace.createDiv('pb-stage');this.stage.toggleClass('pb-infinite',this.infinite);this.stage.toggleClass('pb-space-pan',this.spacePanning);this.pagesEl=this.stage.createDiv('pb-pages');this.footer=this.root.createDiv('pb-footer');
     this.stage.addEventListener('scroll',()=>{if(this.infinite)return;this.queuePageTracking();const s=this.surfaces.find(s=>s.page===this.page);if(s&&this.selection.size)this.paintUI(s,undefined,this.gesture?.tool==='lasso'&&!this.gesture.mode?this.gesture.points:undefined);},{passive:true});
     this.drawSidebar();this.drawPages();this.drawFooter();this.updateSelectionBar();
     this.stage.addEventListener('wheel',e=>this.handleStageWheel(e),{passive:false});if(this.pdfSearch?.isOpen())this.pdfSearch.mount(this.stage);if(!this.infinite&&scroll)requestAnimationFrame(()=>{if(this.stage?.isConnected){this.stage.scrollLeft=scroll.left;this.stage.scrollTop=scroll.top;}});
@@ -227,7 +238,7 @@ export class PenbookView extends TextFileView {
       }
       return;
     }
-    if(e.ctrlKey||e.metaKey){e.preventDefault();this.setZoom(this.zoom*(e.deltaY>0?.9:1.1));}
+    if(e.ctrlKey||e.metaKey){e.preventDefault();this.setZoom(this.zoom*(e.deltaY>0?.9:1.1),[e.clientX,e.clientY]);}
   }
   private button(parent:HTMLElement,label:string,title:string,fn:()=>void|Promise<void>,active=false){const action=SHORTCUTS.find(([,name])=>name===title||name===`${title}工具`),hint=action&&shortcutHint(action[0]);const b=parent.createEl('button',{cls:'pb-button',attr:{title:hint?`${title}（${hint}）`:title,'aria-label':title}});if(label)icon(b,actionIcon(title));b.toggleClass('is-active',active);b.setAttribute('aria-pressed',String(active));b.onclick=()=>{if(dismissPopoverFor(b))return;b.focus({preventScroll:true});rememberAnchor(b);void this.run(fn);};return b;}
   private select<T extends string>(parent:HTMLElement,values:Record<T,string>,value:T,fn:(v:T)=>void){const s=parent.createEl('select');for(const [v,text]of Object.entries(values))s.createEl('option',{text:String(text),value:v});s.value=value;s.onchange=()=>fn(s.value as T);return s;}
@@ -536,11 +547,27 @@ export class PenbookView extends TextFileView {
       return;
     }
     this.finishGesture(true);const old=this.zoom;this.zoom=Math.max(.15,Math.min(4,value));if(Math.abs(this.zoom-old)<.001)return;
-    const cx=(this.stage.scrollLeft+this.stage.clientWidth/2)/old,cy=(this.stage.scrollTop+this.stage.clientHeight/2)/old;this.drawPages();this.stage.scrollLeft=cx*this.zoom-this.stage.clientWidth/2;this.stage.scrollTop=cy*this.zoom-this.stage.clientHeight/2;this.drawFooter();
+    const anchorSurface=this.surfaces.find(s=>s.page.id===this.page.id)??this.surfaces[0];
+    const anchorPageId=anchorSurface?.page.id;
+    const beforeSheet=anchorSurface?.sheet.getBoundingClientRect();
+    const stageRect=this.stage.getBoundingClientRect();
+    const pt:[number,number]=anchor??[stageRect.left+this.stage.clientWidth/2,stageRect.top+this.stage.clientHeight/2];
+    const cx=(this.stage.scrollLeft+this.stage.clientWidth/2)/old,cy=(this.stage.scrollTop+this.stage.clientHeight/2)/old;
+    this.drawPages();
+    const afterSurface=this.surfaces.find(s=>s.page.id===anchorPageId)??this.surfaces[0];
+    const afterSheet=afterSurface?.sheet.getBoundingClientRect();
+    if(beforeSheet&&afterSheet&&beforeSheet.width>0&&afterSheet.width>0){
+      const {dx,dy}=computeZoomScrollDelta(beforeSheet,afterSheet,pt,pt);
+      this.stage.scrollLeft+=dx;this.stage.scrollTop+=dy;
+    }else{
+      this.stage.scrollLeft=cx*this.zoom-this.stage.clientWidth/2;
+      this.stage.scrollTop=cy*this.zoom-this.stage.clientHeight/2;
+    }
+    this.drawFooter();
   }
   private bindSurfaceEvents(s:Surface){
     const {ui,page:p}=s;
-    ui.addEventListener('pointerdown',e=>this.pointerDown(e,s));ui.addEventListener('pointermove',e=>this.pointerMove(e,s));ui.addEventListener('pointerup',e=>this.pointerUp(e));ui.addEventListener('pointercancel',e=>this.pointerCancel(e));ui.addEventListener('pointerleave',()=>{if(!this.gesture){this.hover=undefined;this.paintUI(s);}});ui.addEventListener('lostpointercapture',e=>{if(this.middlePan?.pointerId===e.pointerId){this.middlePan=undefined;s.sheet.removeClass('is-panning');return;}this.cleanupLostTouch(e.pointerId);const g=this.gesture;if(!g||g.pointer!==e.pointerId||g.ending)return;this.cancelPenHold();const moved=Boolean(g.mode&&g.original&&g.original.length&&(Math.abs(g.last[0]-g.start[0])>1e-3||Math.abs(g.last[1]-g.start[1])>1e-3));this.finishGesture(moved);});
+    ui.addEventListener('pointerdown',e=>this.pointerDown(e,s));ui.addEventListener('pointermove',e=>this.pointerMove(e,s));ui.addEventListener('pointerup',e=>this.pointerUp(e));ui.addEventListener('pointercancel',e=>this.pointerCancel(e));ui.addEventListener('pointerleave',()=>{if(!this.gesture){this.hover=undefined;this.paintUI(s);}});ui.addEventListener('lostpointercapture',e=>{if(this.middlePan?.pointerId===e.pointerId){this.middlePan=undefined;for(const v of this.surfaces)v.sheet.removeClass('is-panning');return;}this.cleanupLostTouch(e.pointerId);const g=this.gesture;if(!g||g.pointer!==e.pointerId||g.ending)return;this.cancelPenHold();const moved=Boolean(g.mode&&g.original&&g.original.length&&(Math.abs(g.last[0]-g.start[0])>1e-3||Math.abs(g.last[1]-g.start[1])>1e-3));this.finishGesture(moved);});
     ui.addEventListener('contextmenu',e=>{e.preventDefault();if(this.lastPointerType==='pen'||this.penHoldFired){this.penHoldFired=false;return;}this.pageMenu(e);});ui.addEventListener('dblclick',e=>{if(this.reading)return;const pt=this.point(e,s),o=[...p.items].reverse().find(o=>contains(o,pt[0],pt[1]));if(o)void this.run(()=>this.editItem(o,pt));});
     let press:{x:number;y:number}|undefined;
     ui.addEventListener('pointerdown',e=>press={x:e.clientX,y:e.clientY});
@@ -869,7 +896,13 @@ export class PenbookView extends TextFileView {
     if(!this.touches.size){
       this.touchPinching=false;
       if((wasPinching||nonInkTouch)&&(!this.gesture||this.gesture.pointer!==pointerId)){
-        if(this.infinite){this.persistViewport();this.drawFooter();}else{this.drawPages();this.drawFooter();}
+        if(this.infinite){this.persistViewport();this.drawFooter();}
+        else if(wasPinching){
+          const prevLeft=this.stage?.scrollLeft??0,prevTop=this.stage?.scrollTop??0;
+          this.drawPages();
+          if(this.stage){this.stage.scrollLeft=prevLeft;this.stage.scrollTop=prevTop;}
+          this.drawFooter();
+        }
       }
     }
   }
@@ -882,7 +915,7 @@ export class PenbookView extends TextFileView {
     if(e.pointerType==='touch'&&(Date.now()-this.lastPen<700||!touchPinchCandidate&&this.gesture?.pointer!==undefined&&this.gesture.tool!=='hand'))return;
     const textPlacement=!this.reading&&(this.tool==='sticky'||this.tool==='text');
     e.preventDefault();s.ui.setPointerCapture(e.pointerId);this.activate(s);if(!textPlacement)this.root.focus({preventScroll:true});
-    if(this.infinite&&(e.button===1||(e.buttons&4)!==0||this.spacePanning&&e.button===0)){
+    if(e.button===1||(e.buttons&4)!==0||this.spacePanning&&e.button===0){
       this.middlePan={pointerId:e.pointerId,lastX:e.clientX,lastY:e.clientY};s.sheet.addClass('is-panning');return;
     }
     if(e.pointerType==='touch'){
@@ -917,7 +950,7 @@ export class PenbookView extends TextFileView {
     const before=['hand','laser','sticky'].includes(tool)?undefined:this.snapshot();
     const g:Gesture={pointer:e.pointerId,pointerType:e.pointerType,surface:s,tool,points:[pt],start:pt,last:pt,lastMoved:performance.now(),before,eraseSession:tool==='eraser'?uid():undefined,erasedStrokes:tool==='eraser'?new Set():undefined,eraseOutlines:tool==='eraser'?new Map():undefined,panX:e.clientX,panY:e.clientY};
     this.gesture=g;
-    if(tool==='hand'&&this.infinite)s.sheet.addClass('is-panning');
+    if(tool==='hand')s.sheet.addClass('is-panning');
     if(tool==='lasso'){
       if(frame&&selectionHit){g.mode=selectionHit;g.frame=frame;g.original=clone(this.page.items.filter(o=>this.selection.has(o.id)&&!o.locked));}
       else this.paintUI(s);
@@ -959,7 +992,8 @@ export class PenbookView extends TextFileView {
       e.preventDefault();
       const dx=e.clientX-this.middlePan.lastX,dy=e.clientY-this.middlePan.lastY;
       this.middlePan.lastX=e.clientX;this.middlePan.lastY=e.clientY;
-      this.setInfiniteCamera({...this.camera,x:this.camera.x-dx/this.camera.zoom,y:this.camera.y-dy/this.camera.zoom});
+      if(this.infinite)this.setInfiniteCamera({...this.camera,x:this.camera.x-dx/this.camera.zoom,y:this.camera.y-dy/this.camera.zoom});
+      else if(this.stage){this.stage.scrollLeft-=dx;this.stage.scrollTop-=dy;}
       return;
     }
     if(e.pointerType!=='touch'){this.hover={surface:s,point:this.point(e,s)};const f=this.tool==='lasso'&&s.page===this.page?this.selectionFrame():null,hit=f?this.selectionHit(this.hover.point,f):undefined;s.ui.style.cursor=this.tool==='lasso'?(hit==='resize'?'nwse-resize':hit==='rotate'?'grab':hit==='move'?'move':'default'):'';if(!this.gesture)this.queuePreview(()=>{if(!this.gesture&&this.hover?.surface===s)this.paintUI(s,undefined,undefined,this.hover.point);});}
@@ -980,15 +1014,35 @@ export class PenbookView extends TextFileView {
           return;
         }
         if(this.touches.size===1){this.stage.scrollLeft-=e.clientX-old.x;this.stage.scrollTop-=e.clientY-old.y;}
-        else if(this.pinch){const[a,b]=[...this.touches.values()];const next=Math.max(.15,Math.min(4,this.pinch.zoom*Math.hypot(a.x-b.x,a.y-b.y)/Math.max(1,this.pinch.distance)));const ratio=next/this.zoom;this.zoom=next;for(const surface of this.surfaces){surface.sheet.style.width=`${surface.page.width*next}px`;surface.sheet.style.height=`${surface.page.height*next}px`;}this.stage.scrollLeft=(this.stage.scrollLeft+this.stage.clientWidth/2)*ratio-this.stage.clientWidth/2;this.stage.scrollTop=(this.stage.scrollTop+this.stage.clientHeight/2)*ratio-this.stage.clientHeight/2;}
+        else if(this.pinch){
+          const[a,b]=[...this.touches.values()];
+          const midX=(a.x+b.x)/2,midY=(a.y+b.y)/2;
+          const anchorSurface=this.surfaces.find(v=>v.page.id===this.page.id)??this.surfaces[0];
+          const beforeSheet=anchorSurface?.sheet.getBoundingClientRect();
+          const prevZoom=this.zoom;
+          const next=Math.max(.15,Math.min(4,this.pinch.zoom*Math.hypot(a.x-b.x,a.y-b.y)/Math.max(1,this.pinch.distance)));
+          const ratio=next/prevZoom;
+          this.zoom=next;
+          for(const surface of this.surfaces){surface.sheet.style.width=`${surface.page.width*next}px`;surface.sheet.style.height=`${surface.page.height*next}px`;}
+          const afterSheet=anchorSurface?.sheet.getBoundingClientRect();
+          if(beforeSheet&&afterSheet&&beforeSheet.width>0&&afterSheet.width>0){
+            const {dx,dy}=computeZoomScrollDelta(beforeSheet,afterSheet,[this.pinch.cx,this.pinch.cy],[midX,midY]);
+            this.stage.scrollLeft+=dx;this.stage.scrollTop+=dy;
+          }else{
+            this.stage.scrollLeft=(this.stage.scrollLeft+this.stage.clientWidth/2)*ratio-this.stage.clientWidth/2-(midX-this.pinch.cx);
+            this.stage.scrollTop=(this.stage.scrollTop+this.stage.clientHeight/2)*ratio-this.stage.clientHeight/2-(midY-this.pinch.cy);
+          }
+          this.pinch.cx=midX;this.pinch.cy=midY;
+        }
         return;
       }
     }
     const g=this.gesture;if(!g||g.ending||g.pointer!==e.pointerId)return;e.preventDefault();
     if(g.tool==='hand'){
-      if(this.infinite&&g.panX!==undefined&&g.panY!==undefined){
+      if(g.panX!==undefined&&g.panY!==undefined){
         const dx=e.clientX-g.panX,dy=e.clientY-g.panY;g.panX=e.clientX;g.panY=e.clientY;
-        this.setInfiniteCamera({...this.camera,x:this.camera.x-dx/this.camera.zoom,y:this.camera.y-dy/this.camera.zoom});
+        if(this.infinite)this.setInfiniteCamera({...this.camera,x:this.camera.x-dx/this.camera.zoom,y:this.camera.y-dy/this.camera.zoom});
+        else if(this.stage){this.stage.scrollLeft-=dx;this.stage.scrollTop-=dy;}
       }
       return;
     }
@@ -1027,14 +1081,22 @@ export class PenbookView extends TextFileView {
     g.last=pt;
   }
   private pointerUp(e:PointerEvent){
-    if(this.middlePan?.pointerId===e.pointerId){this.middlePan=undefined;this.surfaces[0]?.sheet.removeClass('is-panning');this.persistViewport();return;}
+    if(this.middlePan?.pointerId===e.pointerId){this.middlePan=undefined;for(const v of this.surfaces)v.sheet.removeClass('is-panning');if(this.infinite)this.persistViewport();return;}
     if(this.touches.has(e.pointerId)){
       const wasPinching=this.touchPinching,nonInkTouch=!this.fingerInk||this.reading||this.tool==='hand';
       this.touches.delete(e.pointerId);
       if(this.touches.size<2){this.pinch=undefined;this.infinitePinch=undefined;}
       if(!this.touches.size)this.touchPinching=false;
       if(wasPinching||nonInkTouch){
-        if(!this.touches.size){if(this.infinite){this.persistViewport();this.drawFooter();}else{this.drawPages();this.drawFooter();}}
+        if(!this.touches.size){
+          if(this.infinite){this.persistViewport();this.drawFooter();}
+          else if(wasPinching){
+            const prevLeft=this.stage?.scrollLeft??0,prevTop=this.stage?.scrollTop??0;
+            this.drawPages();
+            if(this.stage){this.stage.scrollLeft=prevLeft;this.stage.scrollTop=prevTop;}
+            this.drawFooter();
+          }
+        }
         return;
       }
     }
@@ -1043,7 +1105,7 @@ export class PenbookView extends TextFileView {
   }
   private pointerCancel(e:PointerEvent){
     if(!this.gesture||this.gesture.pointer===e.pointerId)this.cancelPenHold();
-    if(this.middlePan?.pointerId===e.pointerId){this.middlePan=undefined;this.surfaces[0]?.sheet.removeClass('is-panning');}
+    if(this.middlePan?.pointerId===e.pointerId){this.middlePan=undefined;for(const v of this.surfaces)v.sheet.removeClass('is-panning');}
     if(this.touches.has(e.pointerId)){
       const wasPinching=this.touchPinching,nonInkTouch=!this.fingerInk||this.reading||this.tool==='hand';
       this.touches.delete(e.pointerId);
@@ -1051,7 +1113,13 @@ export class PenbookView extends TextFileView {
       if(!this.touches.size){
         this.touchPinching=false;
         if((wasPinching||nonInkTouch)&&(!this.gesture||this.gesture.pointer!==e.pointerId)){
-          if(this.infinite){this.persistViewport();this.drawFooter();}else{this.drawPages();this.drawFooter();}
+          if(this.infinite){this.persistViewport();this.drawFooter();}
+          else if(wasPinching){
+            const prevLeft=this.stage?.scrollLeft??0,prevTop=this.stage?.scrollTop??0;
+            this.drawPages();
+            if(this.stage){this.stage.scrollLeft=prevLeft;this.stage.scrollTop=prevTop;}
+            this.drawFooter();
+          }
         }
       }
     }
@@ -1063,7 +1131,7 @@ export class PenbookView extends TextFileView {
     if(current?.tool==='eraser'&&!commit)this.backgroundEraser.stop();
     if(this.shapeTimer!==undefined)window.clearTimeout(this.shapeTimer);this.shapeTimer=undefined;this.cancelPenHold();const g=this.gesture;if(!g)return;this.gesture=undefined;this.activeGuides=[];
     const restorePenHold=()=>{if(g.penHoldBefore&&g.penHoldBefore!=='eraser'){this.penHoldFired=false;this.penEraserBefore=undefined;if(this.tool==='eraser')this.setTool(g.penHoldBefore);}};
-    if(g.tool==='hand'&&this.infinite){g.surface.sheet.removeClass('is-panning');this.persistViewport();restorePenHold();return;}
+    if(g.tool==='hand'){g.surface.sheet.removeClass('is-panning');if(this.infinite)this.persistViewport();restorePenHold();return;}
     if(g.tool==='laser'){if(this.laserTrail){if(commit){this.laserTrail.releasedAt=performance.now();this.animateLaser();}else this.laserTrail=undefined;}this.paintUI(g.surface);restorePenHold();return;}
     if(!commit){if(!g.before||(!g.mode&&!g.edited&&!g.erasedStrokes?.size)){this.paintUI(g.surface);restorePenHold();return;}Object.assign(this.book,clone(g.before));this.index=Math.min(this.index,this.book.pages.length-1);this.selection.clear();if(this.valid&&this.root)this.render();restorePenHold();return;}
     let edited=false;
@@ -1326,7 +1394,7 @@ export class PenbookView extends TextFileView {
   private key(e:KeyboardEvent){
     if(e.defaultPrevented||e.isComposing||e.keyCode===229)return false;
     const target=e.target instanceof Element?e.target:null;
-    if(this.infinite&&(e.code==='Space'||e.key===' ')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!this.inlineEditor&&!target?.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),.modal,.pb-popover')){
+    if((e.code==='Space'||e.key===' ')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!this.inlineEditor&&!target?.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),.modal,.pb-popover')){
       e.preventDefault();e.stopPropagation();if(!this.spacePanning){this.spacePanning=true;this.stage?.addClass('pb-space-pan');}return true;
     }
     const action=shortcutAction(e);

@@ -48,7 +48,7 @@ const bundle = await build({
 const mod = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const {
   PenbookView, VIEW_TYPE, mapPointerPressure, infiniteEraserClipRegion, isIncipientTouchGesture,
-  newBook, item, clone, notices,
+  computeZoomScrollDelta, newBook, item, clone, notices,
 } = mod;
 
 const approx = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `expected ${a} ≈ ${b}`);
@@ -537,6 +537,108 @@ function setupTimerMocks() {
   v.pointerUp({ pointerId: 7, pointerType: 'pen', clientX: 330, clientY: 300, pressure: 0 });
   assert.equal(v.page.items.length, 4);
   timers.timeouts.clear();
+}
+
+// 7. Paginated zoom edge clipping CSS, computeZoomScrollDelta, hand/middle/Space pan, and non-ink touch lift behavior
+{
+  const css = await readFile('styles.css', 'utf8');
+  assert.match(css, /\.pb-pages\{[^}]*width:max-content[^}]*padding:0 24px[^}]*align-items:safe center[^}]*\}/);
+  assert.match(css, /\.pb-stage\{[^}]*touch-action:pan-y[^}]*\}/);
+  assert.match(css, /\.pb-sheet\{[^}]*touch-action:none[^}]*\}/);
+  assert.match(css, /\.pb-sheet canvas\{[^}]*touch-action:none[^}]*\}/);
+  assert.match(css, /\.pb-pages\.pb-pages-infinite\{[^}]*width:100%[^}]*padding:0[^}]*\}/);
+
+  // 7a. Zoom anchor scroll delta from centered 0.8x to overflowing 1.6x
+  const centeredDelta = computeZoomScrollDelta(
+    { left: 182.4, top: 8, width: 635.2, height: 898.4 },
+    { left: 24, top: 8, width: 1270.4, height: 1796.8 },
+    [500, 350],
+    [500, 350],
+  );
+  approx(centeredDelta.dx, 159.2);
+  approx(centeredDelta.dy, 342);
+
+  // Pinch zoom + midpoint translation delta
+  const pinchDelta = computeZoomScrollDelta(
+    { left: 100, top: 50, width: 800, height: 1000 },
+    { left: 24, top: 10, width: 1600, height: 2000 },
+    [300, 350],
+    [350, 320],
+  );
+  approx(pinchDelta.dx, 74);
+  approx(pinchDelta.dy, 290);
+
+  // 7b. Paginated hand tool & middle/Space pan update stage scrollLeft/scrollTop and manage is-panning
+  const { v, surface } = createMockView({ infinite: false, tool: 'hand' });
+  v.stage.scrollLeft = 200;
+  v.stage.scrollTop = 150;
+  v.pointerDown({ pointerId: 20, pointerType: 'mouse', button: 0, buttons: 1, clientX: 300, clientY: 250, preventDefault() {} }, surface);
+  assert.equal(surface.sheet.hasClass('is-panning'), true);
+  v.pointerMove({ pointerId: 20, pointerType: 'mouse', clientX: 240, clientY: 210, preventDefault() {} }, surface);
+  assert.equal(v.stage.scrollLeft, 260);
+  assert.equal(v.stage.scrollTop, 190);
+  v.pointerUp({ pointerId: 20, pointerType: 'mouse', clientX: 240, clientY: 210 });
+  assert.equal(surface.sheet.hasClass('is-panning'), false);
+  assert.equal(v.gesture, undefined);
+
+  // Middle button pan in paginated pen mode
+  v.tool = 'pen';
+  v.pointerDown({ pointerId: 21, pointerType: 'mouse', button: 1, buttons: 4, clientX: 100, clientY: 100, preventDefault() {} }, surface);
+  assert.equal(surface.sheet.hasClass('is-panning'), true);
+  v.pointerMove({ pointerId: 21, pointerType: 'mouse', clientX: 150, clientY: 130, preventDefault() {} }, surface);
+  assert.equal(v.stage.scrollLeft, 210);
+  assert.equal(v.stage.scrollTop, 160);
+  v.pointerUp({ pointerId: 21, pointerType: 'mouse', clientX: 150, clientY: 130 });
+  assert.equal(surface.sheet.hasClass('is-panning'), false);
+
+  // Space + left drag pan in paginated pen mode
+  const prevElement = globalThis.Element;
+  globalThis.Element ??= class {};
+  try {
+    v.key({ code: 'Space', key: ' ', ctrlKey: false, metaKey: false, altKey: false, target: v.root, defaultPrevented: false, isComposing: false, keyCode: 32, preventDefault() {}, stopPropagation() {} });
+  } finally {
+    if (prevElement === undefined) delete globalThis.Element;
+  }
+  assert.equal(v.stage.hasClass('pb-space-pan'), true);
+  v.pointerDown({ pointerId: 22, pointerType: 'mouse', button: 0, buttons: 1, clientX: 200, clientY: 200, preventDefault() {} }, surface);
+  assert.equal(surface.sheet.hasClass('is-panning'), true);
+  v.pointerMove({ pointerId: 22, pointerType: 'mouse', clientX: 170, clientY: 180, preventDefault() {} }, surface);
+  assert.equal(v.stage.scrollLeft, 240);
+  assert.equal(v.stage.scrollTop, 180);
+  v.pointerUp({ pointerId: 22, pointerType: 'mouse', clientX: 170, clientY: 180 });
+  assert.equal(surface.sheet.hasClass('is-panning'), false);
+
+  // 7c. Non-ink single-finger pan must NOT call drawPages() on lift; two-finger pinch MUST call drawPages() and preserve scroll
+  const { v: tv, surface: tsurf } = createMockView({ infinite: false, fingerInk: false, tool: 'pen' });
+  let tvDrawPages = 0;
+  tv.drawPages = () => {
+    tvDrawPages++;
+    tv.stage.scrollLeft = 0;
+    tv.stage.scrollTop = 0;
+  };
+  tv.stage.scrollLeft = 100;
+  tv.stage.scrollTop = 80;
+  tv.pointerDown({ pointerId: 30, pointerType: 'touch', button: 0, buttons: 1, clientX: 300, clientY: 300, preventDefault() {} }, tsurf);
+  tv.pointerMove({ pointerId: 30, pointerType: 'touch', clientX: 250, clientY: 270, preventDefault() {} }, tsurf);
+  assert.equal(tv.stage.scrollLeft, 150);
+  assert.equal(tv.stage.scrollTop, 110);
+  tv.pointerUp({ pointerId: 30, pointerType: 'touch', clientX: 250, clientY: 270 });
+  assert.equal(tvDrawPages, 0);
+  assert.equal(tv.stage.scrollLeft, 150);
+  assert.equal(tv.stage.scrollTop, 110);
+
+  // Two-finger pinch in paginated mode calls drawPages once and restores scrollLeft/scrollTop
+  tv.pointerDown({ pointerId: 31, pointerType: 'touch', button: 0, buttons: 1, clientX: 200, clientY: 200, preventDefault() {} }, tsurf);
+  tv.pointerDown({ pointerId: 32, pointerType: 'touch', button: 0, buttons: 1, clientX: 300, clientY: 200, preventDefault() {} }, tsurf);
+  tv.pointerMove({ pointerId: 32, pointerType: 'touch', clientX: 400, clientY: 200, preventDefault() {} }, tsurf);
+  const expectedLeft = tv.stage.scrollLeft;
+  const expectedTop = tv.stage.scrollTop;
+  tv.pointerUp({ pointerId: 31, pointerType: 'touch', clientX: 200, clientY: 200 });
+  assert.equal(tvDrawPages, 0);
+  tv.pointerUp({ pointerId: 32, pointerType: 'touch', clientX: 400, clientY: 200 });
+  assert.equal(tvDrawPages, 1);
+  assert.equal(tv.stage.scrollLeft, expectedLeft);
+  assert.equal(tv.stage.scrollTop, expectedTop);
 }
 
 console.log(JSON.stringify({ viewStabilityPassed: true }));
