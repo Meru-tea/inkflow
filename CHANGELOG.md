@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.4
+
+- **Persistent Pen Selection**: Remember the last selected pen type (including the last active pen inside the fountain/ballpoint/brush group), ink color, and stroke width across notebooks and restarts.
+- **Direct PDF Sidecar Annotation & Anti-OOM Hardening**:
+  - Support external `vaultPath` PDF resources so annotating or importing vault PDFs no longer embeds multi-megabyte base64 PDFs into JSON.
+  - Added `PdfPenbookView` (`penbook-pdf-view`) with lightweight sidecar ink storage in the hidden `.penbook-annotations/` folder (configurable in settings, auto-migrated on PDF rename/move), one-click toggle button in Obsidian's native PDF viewer header, optional "Open PDFs directly in Penbook" setting, and "Write back to source PDF" with duplicate-annotation suppression.
+  - Removed redundant full-book `JSON.parse()` re-parsing during `flush()`, replaced large cached strings with compact fingerprints, and added mobile-specific canvas pixel, PDF cache, off-screen release margin, and undo-history memory budgets.
+- **Preserve Scroll Position on Image Insert & Page Operations**: Inserting/pasting images places them in the visible viewport area and selects them without full DOM rebuilds; adding, copying, rotating, cropping, deleting pages, and toggling reading mode all keep the exact scroll position.
+- **Cross-Page Object Dragging**: Drag any selected objects (images, strokes, text, shapes, etc.) seamlessly across pages in continuous scroll mode with live viewport-overlay preview, edge auto-scrolling, target page highlight, coordinate conversion, locked-page guard, and single-step undo.
+
+## 0.5.3
+
+- **Real-Time Curved Stroke Engine & High-Res Canvas Quality Presets**: Smoother real-time curved stroke rendering and configurable Standard / High / Ultra canvas render quality presets.
+
+## 0.5.2
+
+- **Zoom Edge Clipping & Paginated Pan**: Fixed horizontal edge clipping when zoomed in and improved paginated pan behavior.
+
 ## 0.5.1
 
 - **Sync Conflict Protection & Safe Flush**: Added `dirtyVersion` / `inFlightWrite` tracking in `PenbookView` to ignore vault echo writes, preserve local unsaved edits while saving remote sync conflicts to `.sync-conflict-<timestamp>.penbook` backups, and flush open destination leaves before `transferPage()`.

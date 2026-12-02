@@ -6,7 +6,7 @@
 
 Independently implemented from scratch. Not affiliated with or endorsed by Goodnotes.
 
-Penbook is a local handwriting notebook plugin for Obsidian desktop and Android tablets. It supports pressure input from the S Pen through Pointer Events and does not rely on online services at runtime. Each notebook is a self-contained `.penbook` JSON file that stores strokes, pages, images, and the original PDF.
+Penbook is a local handwriting notebook plugin for Obsidian desktop and Android tablets. It supports stylus pressure input through Pointer Events without relying on online services at runtime, offering paged notebooks, infinite canvases, and direct lightweight sidecar annotation on vault PDFs.
 
 The interface follows Obsidian theme variables and adapts to light and dark themes. Icons use the regular Phosphor Icons style; rounded-rectangle and laser-pointer symbols are drawn separately. No remote icon fonts are used.
 
@@ -29,38 +29,32 @@ The toolbar has two rows: primary tools above and a rounded settings bar for the
 
 ## Getting started
 
-- Download the complete **penbook.zip** package from [GitHub Releases](https://github.com/wangcccccct/penbook/releases), extract it, and copy the `penbook` folder into your vault's `.obsidian/plugins/` directory. Keep the included PDF resource folders.
+- Download the complete **penbook.zip** package from [GitHub Releases](https://github.com/Meru-tea/penbook/releases), extract it, and copy the `penbook` folder into your vault's `.obsidian/plugins/` directory (keeping `cmaps/`, `standard_fonts/`, and `wasm/`). You can also install and update via **BRAT** using `Meru-tea/penbook`.
 - Enable **Penbook** under Obsidian Settings → Community plugins.
-- Click the pen icon in the left ribbon or run the Penbook command to create a notebook.
-- The default notebook folder is `手写笔记/`; you can change it in plugin settings.
-- Write with an S Pen or mouse. Touch pans by default, and two-finger gestures zoom. Finger writing can be enabled in the toolbar menu.
-- If the operating system reports the pen side button or eraser end through Pointer Events, Penbook temporarily switches to the eraser.
-- Use the lasso to select objects. Drag the selection to move it or its lower-right handle to resize it. The selection toolbar includes rotation, opacity, grouping, locking, layer order, and moving objects between pages.
-- Double-click text, sticky notes, links, or tables to edit them. The table editor supports cell contents and row/column counts. In reading or hand mode, click a native PDF link to follow it.
-- Choose a PDF from the vault, import one from the device, or drop it onto the canvas. Penbook creates a background for each page and stores the original PDF in the notebook.
-- Reorder pages by dragging them in the page list. Open page options with the context menu or, on touch devices, the menu in the upper-right corner.
-- Exports are saved in `手写笔记/导出/`; a Markdown index is saved beside the notebook.
-- Use **Copy page link** to link to a page from Markdown. You can also embed a page with a `penbook` code block containing `手写笔记/Notebook.penbook#PAGE_UUID`. Export a preview first to display images.
+- Click the pen icon in the left ribbon or run a Penbook command to create a paged notebook or an infinite canvas.
+- The default notebook folder is `手写笔记/` (configurable in plugin settings). Your last-used pen type (including the fountain/ballpoint/brush group), ink color, and stroke width are automatically persisted across notebooks and restarts.
+- Write with an S Pen / stylus or mouse. Touch pans by default, and two-finger gestures zoom. Finger writing can be enabled in the toolbar menu.
+- If the OS reports the pen side button or eraser end through Pointer Events, Penbook temporarily switches to the eraser; holding the stylus still for ~0.7s also enters temporary eraser mode until lift.
+- Use freehand lasso or rectangular marquee to select objects. Drag selections to move them — in continuous scroll mode, drag directly across page boundaries with live floating preview and edge auto-scrolling to transfer objects between pages.
+- Double-click text, sticky notes, links, tables, or closed shapes to edit them in place. In reading or hand mode, click native PDF links to follow them.
+- **Direct PDF annotation**: Click the Penbook header button inside Obsidian's native PDF viewer, right-click a PDF to choose **Annotate PDF with Penbook**, or enable **Open PDFs directly in Penbook** in settings. Annotations are saved as lightweight external-linked sidecar files in the hidden `.penbook-annotations/` directory (zero base64 duplication, auto-migrated on rename/move), with one-click switching back to the native PDF viewer and export or write-back to the original PDF.
+- Reorder pages by dragging them in the page list. Inserting/pasting images and adding, copying, rotating, cropping, or deleting pages all preserve your current scroll position.
+- Exports are saved in `手写笔记/导出/`; Markdown indexes are saved in the notebook folder.
+- Use **Copy page link** or **Copy embed link** to link or live-embed pages and infinite-canvas bookmarks via `![[手写笔记/Notebook.penbook#PAGE_OR_BOOKMARK_ID]]` in Markdown and Canvas.
 
 Default shortcuts include `P` for pen, `E` for eraser, `L` for lasso, `H` for hand, `Ctrl/Cmd+Z` to undo, `Ctrl/Cmd+Shift+Z` to redo, `Ctrl/Cmd+C/V` for the internal selection clipboard, `Delete` to remove a selection, `PageUp/PageDown` to navigate pages, `Ctrl/Cmd+S` to save, and `Escape` to cancel the current stroke or selection.
 
 ## Features
 
-- Fountain, ballpoint, brush, pencil, and highlighter pens with pressure curves, color, width, and local saving.
-- Round stroke caps, flatness, pressure sensitivity, stabilization, solid/dashed/dotted lines, and straight-line assistance. Use preset, custom, or recent colors, HEX input, or sample a color from the page.
-- Fine, standard, and whole-stroke erasers. Fine mode removes the exact touched area within the cursor radius; standard mode cuts in short segments of about 3 px. Erased strokes split into separate objects where needed. The eraser includes a size preview, highlighter-only and tape-only modes, and an option to return to the previous tool after erasing.
-- Notebook covers and paper gallery, spine colors, standard and custom page sizes, orientation, and built-in planner templates.
-- Tape that hides and reveals strokes; laser-pointer dots and lines that fade one second after release; sticky-note colors and resolved state.
-- In-place text and sticky-note editing. Configure font size, font, bold, italic, alignment, line spacing, and fixed text mode. Desktop font menus read installed fonts locally; Android uses available font families.
-- Whole-stroke and partial erasing; lasso selection; move, resize, rotate, opacity, grouping, locking, and layer ordering.
-- Lines, arrows, rectangles, ellipses, and triangles, plus text, sticky notes, images, links, and editable tables. Copy or cut selections and paste them into another open notebook.
-- Multi-page management, bookmarks, titles, tags, search across text objects and extracted PDF text, a table of contents, and copying or moving pages between notebooks.
-- Blank, ruled, grid, dot, Cornell, music, planner, and task-list paper, plus image backgrounds and custom templates.
-- Single-page, continuous-scroll, and two-page layouts; reading and immersive modes; left- or right-handed layouts and a bottom toolbar.
-- PDF page annotation, merging, reordering, and cropping. Imported bookmarks appear in the table of contents; native internal links follow the corresponding pages. Reading mode supports text selection. Common standard PDF annotations become editable Penbook objects; PDF export writes standard annotation objects and preserves original searchable page text. An embedded annotation archive retains Penbook-specific object details for reimport.
-- Native annotations retain their standard subtype, appearance streams, embedded files, comments, and popup/reply relationships. Select, move, resize, rotate, copy, delete, or edit their comments. FreeText text/style edits regenerate the visible appearance. Complex media, 3D, redaction, and form annotations retain their original data and preview; this feature handles interchange rather than adding playback, 3D interaction, form filling, signing, or applying redactions.
-- PDF export range and annotation/background options, PNG, SVG with vector strokes, shapes, text, tables, and tape, original-file copies, and Markdown indexes. Images and page backgrounds retain their image representation in SVG.
-- No external APIs, CDNs, or online recognition services. The PDF parser, character maps, standard fonts, and WASM resources ship with the plugin.
+- **Writing & Persistent Pen Memory**: Fountain, ballpoint, brush, pencil, and highlighter pens powered by a real-time curved stroke engine, with pressure curves, flatness, stabilization, solid/dashed/dotted styles, straight-line assistance, a 6-slot customizable Pen Favorites dock, and automatic persistence of the last-selected pen type, color, and width.
+- **Erasers & Writing Aids**: Fine, standard, and whole-stroke erasers, back-and-forth scribble-to-erase, highlighter-only and tape-only filters, auto-return to previous tool, and 0.7s stylus hold-to-erase.
+- **Shapes & Smart Connectors**: Auto Shape recognition with hold-to-adjust geometry, double-click text labels inside closed shapes, and anchor-snapping bound connectors with straight, elbow, and curved routing.
+- **Paged Notebooks & Infinite Canvas**: Full multi-page notebooks (single, continuous, and spread layouts; vertical/horizontal scrolling; covers, templates, bookmarks, tags) plus an infinite canvas mode with minimap, viewport bookmarks, and A4 tiling export guides.
+- **Selection & Cross-Page Dragging**: Freehand lasso and rectangular marquee selection, smart alignment guides, grid snap, align/distribute/flip, transform, and cross-page drag-and-drop for any selected objects (images, strokes, text, shapes) with live floating preview and edge auto-scroll.
+- **Scroll Preservation**: Inserting or pasting images places them inside the currently visible viewport area and selects them immediately; adding, copying, rotating, cropping, or deleting pages and toggling reading mode keep your exact scroll position.
+- **Direct PDF Sidecar Annotation & Mobile Anti-OOM**: Annotate vault PDFs directly via lightweight external `vaultPath` references stored in `.penbook-annotations/` (hidden folder, auto-migrated on PDF rename), with one-click switching between native PDF and Penbook views, export or in-place write-back to the original PDF, `Ctrl/Cmd+F` full-text search, Standard/High/Ultra render quality presets, and mobile canvas/cache memory protection.
+- **Native PDF Interchange & Exports**: Preserves standard PDF annotations, outlines, internal links, and searchable text layers; exports to PDF, PNG, vector SVG, raw copies, Markdown indexes, and live `![[...]]` embeds.
+- **Fully Offline**: No external APIs, CDNs, or online services. PDF.js, cmaps, standard fonts, and WASM resources ship locally with the plugin.
 
 ## Build and install
 
@@ -74,7 +68,7 @@ The built plugin is written to `release/penbook/`. Copy the entire folder into y
 
 ## File format and recovery
 
-`format: "penbook"` and `version: 1` identify the notebook format. Each page stores its paper, background reference, objects, and text index. The `resources` object stores complete images and PDFs as base64 data, including large PDFs; reopening and exporting a notebook do not require the original source file. There is no fixed 150 MB import cutoff. PDF encoding uses chunks, document and render caches have budgets, and export shares source resources across pages. If parsing fails or the file uses an unknown version, Penbook reports an error and preserves the original instead of replacing it with an empty notebook. Undo history is kept in memory for the current session; paper-template changes and page deletion can be undone before closing.
+`format: "penbook"` and `version: 1` identify the notebook format. Each page stores its paper, background reference, objects, and text index. Vault PDFs imported or annotated directly use external `vaultPath` references instead of duplicating large base64 blobs, while remaining backwards-compatible with legacy embedded-PDF `.penbook` files. Direct PDF annotations save to the hidden `.penbook-annotations/` folder (configurable in settings) without altering the source PDF unless you explicitly choose **Write back to source PDF**. If parsing fails or an external sync conflict occurs while local edits are unsaved, Penbook preserves local ink and saves a conflict backup rather than overwriting data.
 
 Notebook changes are written after a short delay, and closing the view saves pending edits. Exports use separate filenames to avoid overwriting existing files. Notebook files are not encrypted; avoid editing the same file on multiple devices before sync has finished.
 
