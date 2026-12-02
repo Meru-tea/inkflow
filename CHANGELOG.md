@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- **Rebrand to InkFlow (Independent Repository)**:
+  - Rebranded plugin ID to `inkflow` and display name to **InkFlow**, migrating build and release artifacts to `release/inkflow/` and `inkflow.zip` while preserving MIT attribution to `wangcccccct/penbook`.
+  - Introduced the `.inkflow` primary notebook extension, `format: "inkflow"`, `obsidian://inkflow` protocol links, ```` ```inkflow ```` code blocks, `.inkflow-annotations/` hidden PDF sidecar directory, and `InkFlow-annotations.json` PDF archive attachment.
+  - **Full Dual-Compatibility**: Seamlessly opens, searches, merges, transfers, and live-embeds legacy `.penbook` notebooks (`format: "penbook"`), supports legacy `obsidian://penbook` links, ```` ```penbook ```` code blocks, `Penbook-annotations.json` PDF archives, legacy `.penbook-annotations/` sidecar auto-loading/migration, and legacy `data.json` settings migration.
+
 ## 0.5.4
 
 - **Persistent Pen Selection**: Remember the last selected pen type (including the last active pen inside the fountain/ballpoint/brush group), ink color, and stroke width across notebooks and restarts.

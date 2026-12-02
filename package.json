@@ -1,22 +1,23 @@
 {
-  "name": "obsidian-penbook",
-  "version": "0.5.4",
+  "name": "obsidian-inkflow",
+  "version": "0.6.0",
   "license": "MIT",
-  "description": "A Goodnotes-inspired handwriting experience for Obsidian, independently implemented from scratch.",
-  "author": "Penbook contributors",
+  "description": "A local handwriting notebook, infinite canvas, and direct PDF annotation plugin for Obsidian.",
+  "author": "Meru-tea",
   "repository": {
     "type": "git",
-    "url": "https://github.com/wangcccccct/penbook.git"
+    "url": "https://github.com/Meru-tea/inkflow.git"
   },
-  "homepage": "https://github.com/wangcccccct/penbook#readme",
+  "homepage": "https://github.com/Meru-tea/inkflow#readme",
   "bugs": {
-    "url": "https://github.com/wangcccccct/penbook/issues"
+    "url": "https://github.com/Meru-tea/inkflow/issues"
   },
   "keywords": [
     "obsidian",
     "obsidian-plugin",
     "handwriting",
-    "penbook",
+    "inkflow",
+    "infinite-canvas",
     "pdf-annotation"
   ],
   "scripts": {

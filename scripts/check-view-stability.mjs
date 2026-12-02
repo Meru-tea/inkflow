@@ -8,7 +8,7 @@ const bundle = await build({
     contents: `
       import { SHORTCUTS, EDIT_ACTIONS, SELECTION_ACTIONS, shortcutAction, shortcutHint } from './src/shortcuts';
       import { pageAtOffset } from './src/page-navigation';
-      import { newBook, newPage, parseBook, item, stroke, contains, localPoint, inPolygon, encode, decode, resourceUrl, clone, uid, isInfiniteBook, normalizeInfinitePaper, DEFAULT_INK } from './src/model';
+      import { NOTEBOOK_EXT, isNotebookExtension, newBook, newPage, parseBook, item, stroke, contains, localPoint, inPolygon, encode, decode, resourceUrl, clone, uid, isInfiniteBook, normalizeInfinitePaper, DEFAULT_INK } from './src/model';
       import { selectionClipboard, pasteItems } from './src/selection-clipboard';
       import { historyWeight, SnapshotStore } from './src/history';
       import { extendLaserTrail } from './src/laser';
@@ -332,7 +332,7 @@ function setupTimerMocks() {
   assert.equal(v.raw, remoteRaw);
   assert.equal(v.dirty, true);
   assert.equal(created.length, 1);
-  assert.match(created[0].path, /^notes\/Math\.sync-conflict-.*\.penbook$/);
+  assert.match(created[0].path, /^notes\/Math\.sync-conflict-.*\.inkflow$/);
   assert.equal(created[0].data, remoteRaw);
   assert.ok(notices.some(m => m.includes('冲突备份')));
 

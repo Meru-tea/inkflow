@@ -2,8 +2,9 @@ import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import { Item, Page, Notebook, clone, item, newPage, parseBook, newBook, stroke, uid, nativeTextStyle } from './model';
 import { nativePreview, bindNative } from './pdf-native-preview';
 
-export const ANNOTATION_ATTACHMENT='Penbook-annotations.json';
-export interface AnnotationArchive {format:'penbook-annotations';version:1;resources:Notebook['resources'];pages:{width:number;height:number;annotations:{id:string;rect:number[];contents:string;native?:Record<string,unknown>;item:Item}[]}[];}
+export const ANNOTATION_ATTACHMENT='InkFlow-annotations.json';
+export const LEGACY_ANNOTATION_ATTACHMENT='Penbook-annotations.json';
+export interface AnnotationArchive {format:'inkflow-annotations'|'penbook-annotations';version:1;resources:Notebook['resources'];pages:{width:number;height:number;annotations:{id:string;rect:number[];contents:string;native?:Record<string,unknown>;item:Item}[]}[];}
 function sameNative(expected:unknown,actual:unknown):boolean{
   if(typeof expected==='number')return typeof actual==='number'&&Math.abs(expected-actual)<.01;
   if(Array.isArray(expected)){const values=ArrayBuffer.isView(actual)?Array.from(actual as unknown as ArrayLike<number>):actual;return Array.isArray(values)&&expected.length===values.length&&expected.every((value,i)=>sameNative(value,values[i]));}
@@ -84,8 +85,10 @@ export function annotationItems(annotation:any,p:PDFPageProxy):Item[]{
 export async function importPdfPages(pdf:PDFDocumentProxy,key:string,name:string,book:Notebook):Promise<Page[]>{
   const pages:Page[]=[],pending:{page:Page;link:NonNullable<Page['pdfLinks']>[number];dest:any}[]=[];
   let archive:AnnotationArchive|undefined;
-  const attachment=(await pdf.getAttachments())?.get(ANNOTATION_ATTACHMENT);
-  if(attachment){try{const content=attachment.content??await pdf.getAttachmentContent(ANNOTATION_ATTACHMENT);if(content){const value=JSON.parse(new TextDecoder().decode(content));if(value.format==='penbook-annotations'&&value.version===1&&Array.isArray(value.pages))archive=value;}}catch{/* Native PDF annotations remain available. */}}
+  const attachments=await pdf.getAttachments();
+  const attachmentName=attachments?.has(ANNOTATION_ATTACHMENT)?ANNOTATION_ATTACHMENT:attachments?.has(LEGACY_ANNOTATION_ATTACHMENT)?LEGACY_ANNOTATION_ATTACHMENT:undefined;
+  const attachment=attachmentName?attachments?.get(attachmentName):undefined;
+  if(attachment&&attachmentName){try{const content=attachment.content??await pdf.getAttachmentContent(attachmentName);if(content){const value=JSON.parse(new TextDecoder().decode(content));if((value.format==='inkflow-annotations'||value.format==='penbook-annotations')&&value.version===1&&Array.isArray(value.pages))archive=value;}}catch{/* Native PDF annotations remain available. */}}
   const resourceMap=new Map<string,string>();
   if(archive)for(const [id,r]of Object.entries(archive.resources??{})){if(r.type!=='image'||typeof r.data!=='string')continue;const dest=uid();resourceMap.set(id,dest);book.resources[dest]=r;}
   for(let i=0;i<pdf.numPages;i++){

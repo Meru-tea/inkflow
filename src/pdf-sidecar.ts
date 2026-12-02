@@ -1,8 +1,11 @@
 import { App, normalizePath } from 'obsidian';
-import { Notebook, parseBook } from './model';
+import { LEGACY_NOTEBOOK_EXT, NOTEBOOK_EXT, Notebook, parseBook } from './model';
+
+export const DEFAULT_SIDECAR_FOLDER = '.inkflow-annotations';
+export const LEGACY_SIDECAR_FOLDER = '.penbook-annotations';
 
 function hashPath(input: string): string {
-  // Dual 32-bit FNV-1a hashes combined into 12 base36/hex chars for deterministic collision-resistant filenames.
+  // Dual 32-bit FNV-1a hashes combined into 12 hex chars for deterministic collision-resistant filenames.
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
   for (let i = 0; i < input.length; i++) {
@@ -16,16 +19,33 @@ function hashPath(input: string): string {
 }
 
 export function sanitizeFolder(folder?: string): string {
-  const cleaned = normalizePath(folder?.trim() || '.penbook-annotations').replace(/^\/+|\/+$/g, '');
-  return cleaned || '.penbook-annotations';
+  const cleaned = normalizePath(folder?.trim() || DEFAULT_SIDECAR_FOLDER).replace(/^\/+|\/+$/g, '');
+  return cleaned || DEFAULT_SIDECAR_FOLDER;
 }
 
-export function sidecarPathForPdf(pdfPath: string, folder?: string): string {
+function sidecarFileName(pdfPath: string, ext: string): string {
   const normalized = normalizePath(pdfPath);
   const baseName = normalized.split('/').pop()?.replace(/\.pdf$/i, '') || 'pdf';
   const safeBase = baseName.replace(/[\\/:*?"<>|#\[\]\s]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'pdf';
+  return `${safeBase}-${hashPath(normalized)}.${ext}`;
+}
+
+export function sidecarPathForPdf(pdfPath: string, folder?: string): string {
   const dir = sanitizeFolder(folder);
-  return normalizePath(`${dir}/${safeBase}-${hashPath(normalized)}.penbook`);
+  return normalizePath(`${dir}/${sidecarFileName(pdfPath, NOTEBOOK_EXT)}`);
+}
+
+function candidateSidecarPaths(pdfPath: string, folder?: string): string[] {
+  const dir = sanitizeFolder(folder);
+  const candidates = [
+    normalizePath(`${dir}/${sidecarFileName(pdfPath, NOTEBOOK_EXT)}`),
+    normalizePath(`${dir}/${sidecarFileName(pdfPath, LEGACY_NOTEBOOK_EXT)}`),
+  ];
+  if (dir !== LEGACY_SIDECAR_FOLDER) {
+    candidates.push(normalizePath(`${LEGACY_SIDECAR_FOLDER}/${sidecarFileName(pdfPath, LEGACY_NOTEBOOK_EXT)}`));
+    candidates.push(normalizePath(`${LEGACY_SIDECAR_FOLDER}/${sidecarFileName(pdfPath, NOTEBOOK_EXT)}`));
+  }
+  return [...new Set(candidates)];
 }
 
 export async function ensureAdapterFolder(app: App, folderPath: string): Promise<void> {
@@ -40,9 +60,12 @@ export async function ensureAdapterFolder(app: App, folderPath: string): Promise
 }
 
 export async function readPdfSidecar(app: App, pdfPath: string, folder?: string): Promise<string | null> {
-  const path = sidecarPathForPdf(pdfPath, folder);
-  if (!(await app.vault.adapter.exists(path))) return null;
-  return await app.vault.adapter.read(path);
+  for (const path of candidateSidecarPaths(pdfPath, folder)) {
+    if (await app.vault.adapter.exists(path)) {
+      return await app.vault.adapter.read(path);
+    }
+  }
+  return null;
 }
 
 export async function writePdfSidecar(app: App, pdfPath: string, data: string, folder?: string): Promise<string> {
@@ -57,8 +80,14 @@ export async function migratePdfSidecar(app: App, oldPdfPath: string, newPdfPath
   const oldNorm = normalizePath(oldPdfPath);
   const newNorm = normalizePath(newPdfPath);
   if (oldNorm === newNorm) return false;
-  const oldSidecar = sidecarPathForPdf(oldNorm, folder);
-  if (!(await app.vault.adapter.exists(oldSidecar))) return false;
+  let oldSidecar: string | undefined;
+  for (const candidate of candidateSidecarPaths(oldNorm, folder)) {
+    if (await app.vault.adapter.exists(candidate)) {
+      oldSidecar = candidate;
+      break;
+    }
+  }
+  if (!oldSidecar) return false;
   try {
     const raw = await app.vault.adapter.read(oldSidecar);
     const book: Notebook = parseBook(raw);
@@ -77,7 +106,7 @@ export async function migratePdfSidecar(app: App, oldPdfPath: string, newPdfPath
     }
     return true;
   } catch (error) {
-    console.error('Penbook: failed to migrate PDF sidecar on rename', error);
+    console.error('InkFlow: failed to migrate PDF sidecar on rename', error);
     return false;
   }
 }

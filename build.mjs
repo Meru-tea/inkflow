@@ -1,9 +1,9 @@
 import { build, context } from 'esbuild';
 import { mkdir, copyFile, cp, readFile } from 'node:fs/promises';
-const out = 'release/penbook';
+const out = 'release/inkflow';
 await mkdir(out, { recursive: true });
 const eraserBuild=await build({entryPoints:['src/erase-worker.ts'],bundle:true,write:false,format:'iife',platform:'browser',target:'es2022',minify:true});
-const eraserSourcePlugin={name:'eraser-worker-source',setup(build){build.onResolve({filter:/^penbook:erase-worker$/},()=>({path:'eraser',namespace:'eraser-source'}));build.onLoad({filter:/.*/,namespace:'eraser-source'},()=>({contents:eraserBuild.outputFiles[0].text,loader:'text'}));}};
+const eraserSourcePlugin={name:'eraser-worker-source',setup(build){build.onResolve({filter:/^inkflow:erase-worker$/},()=>({path:'eraser',namespace:'eraser-source'}));build.onLoad({filter:/.*/,namespace:'eraser-source'},()=>({contents:eraserBuild.outputFiles[0].text,loader:'text'}));}};
 const workerSourcePlugin={name:'pdf-worker-source',setup(build){build.onLoad({filter:/[/\\]pdf\.worker\.mjs$/},async args=>({contents:await readFile(args.path,'utf8'),loader:'text'}));}};
 const options = { entryPoints: ['src/main.ts'], bundle: true, external: ['obsidian','child_process'], loader: { '.svg': 'text' }, plugins:[workerSourcePlugin,eraserSourcePlugin], format: 'cjs', target: 'es2022', platform: 'browser', outfile: `${out}/main.js`, sourcemap: false, minify: true, logLevel: 'info', define: { 'process.env.NODE_ENV': '"production"' } };
 await copyFile('manifest.json', `${out}/manifest.json`);

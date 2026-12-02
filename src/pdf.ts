@@ -45,7 +45,7 @@ export class PDFs {
       // the host window's pdfjsWorker global used by Obsidian's PDF reader.
       if(!this.worker){
         const workerUrl=URL.createObjectURL(new Blob([pdfWorkerSource],{type:'text/javascript'}));
-        try{this.port=new Worker(workerUrl,{type:'module',name:'penbook-pdf'});this.worker=pdfjs.PDFWorker.create({port:this.port});}catch(error){URL.revokeObjectURL(workerUrl);this.port?.terminate();throw error;}
+        try{this.port=new Worker(workerUrl,{type:'module',name:'inkflow-pdf'});this.worker=pdfjs.PDFWorker.create({port:this.port});}catch(error){URL.revokeObjectURL(workerUrl);this.port?.terminate();throw error;}
         void this.worker.promise.then(()=>URL.revokeObjectURL(workerUrl),()=>URL.revokeObjectURL(workerUrl));
       }
       const worker=this.worker;
@@ -112,7 +112,7 @@ export class PDFs {
     }catch(error){canvas.width=canvas.height=1;throw error;}
   }
   async export(book:Notebook,pages:Page[],renderer:Renderer,mode:'all'|'ink'|'background',infiniteOrigins?:Map<Page,{x:number;y:number}>) {
-    const out=await PDFDocument.create(),archive:AnnotationArchive={format:'penbook-annotations',version:1,resources:{},pages:[]},records:{page:Page;target:import('pdf-lib').PDFPage}[]=[];
+    const out=await PDFDocument.create(),archive:AnnotationArchive={format:'inkflow-annotations',version:1,resources:{},pages:[]},records:{page:Page;target:import('pdf-lib').PDFPage}[]=[];
     const native=new Map<Page,PDFPage>(),nativeAnnotations=new NativeAnnotations(out,{...book,pages}),keys=new Set([...pages.filter(p=>mode!=='ink'&&p.background&&book.resources[p.background.resource]?.type==='pdf').map(p=>p.background!.resource),...pages.flatMap(p=>mode==='background'?[]:p.items.flatMap(o=>o.pdfNative?[o.pdfNative.resource]:[]))]);
     for(const key of keys){
       const resource=book.resources[key];
@@ -148,7 +148,7 @@ export class PDFs {
     }
     writePdfNavigation(out,records);
     nativeAnnotations.finish();
-    if(mode!=='background')await out.attach(new TextEncoder().encode(JSON.stringify(archive)),ANNOTATION_ATTACHMENT,{mimeType:'application/json',description:'Penbook editable annotation data'});
+    if(mode!=='background')await out.attach(new TextEncoder().encode(JSON.stringify(archive)),ANNOTATION_ATTACHMENT,{mimeType:'application/json',description:'InkFlow editable annotation data'});
     return out.save();
   }
 }

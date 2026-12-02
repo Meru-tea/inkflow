@@ -7,7 +7,7 @@ import {
   normalizePath,
   parseLinktext,
 } from 'obsidian';
-import { Notebook, Page, ViewportBookmark, isInfiniteBook, parseBook } from './model';
+import { Notebook, Page, ViewportBookmark, NOTEBOOK_EXTENSIONS, isInfiniteBook, isNotebookExtension, parseBook } from './model';
 import { Rect, clampInfiniteZoom, contentBounds, renderInfiniteExportCanvas } from './infinite';
 import { PDFs } from './pdf';
 import { Renderer } from './render';
@@ -290,6 +290,9 @@ export class PenbookEmbedManager {
       this.processMarkdown(el, ctx);
     });
 
+    plugin.registerMarkdownCodeBlockProcessor('inkflow', (source, el, ctx) => {
+      this.renderCodeBlock(source, el, ctx);
+    });
     plugin.registerMarkdownCodeBlockProcessor('penbook', (source, el, ctx) => {
       this.renderCodeBlock(source, el, ctx);
     });
@@ -308,16 +311,23 @@ export class PenbookEmbedManager {
         file: TFile,
         subpath = '',
       ) => new PenbookEmbedChild(this, context.containerEl, file, subpath, context.sourcePath ?? '');
-      const dispose = registry.registerExtension('penbook', creator);
+      const disposers = NOTEBOOK_EXTENSIONS.map(ext => registry.registerExtension!(ext, creator));
       const unregister = () => {
         if (this.unregisterEmbed !== unregister) return;
         this.unregisterEmbed = undefined;
-        if (typeof dispose === 'function') {
-          dispose();
-        } else if (typeof registry.unregisterExtensions === 'function') {
-          registry.unregisterExtensions(['penbook']);
-        } else if (typeof registry.unregisterExtension === 'function') {
-          registry.unregisterExtension('penbook');
+        let disposedAny = false;
+        for (const dispose of disposers) {
+          if (typeof dispose === 'function') {
+            dispose();
+            disposedAny = true;
+          }
+        }
+        if (!disposedAny) {
+          if (typeof registry.unregisterExtensions === 'function') {
+            registry.unregisterExtensions([...NOTEBOOK_EXTENSIONS]);
+          } else if (typeof registry.unregisterExtension === 'function') {
+            for (const ext of NOTEBOOK_EXTENSIONS) registry.unregisterExtension(ext);
+          }
         }
       };
       this.unregisterEmbed = unregister;
@@ -351,7 +361,7 @@ export class PenbookEmbedManager {
       const cleanPath = path.split('|')[0].trim();
       if (!cleanPath) continue;
       const dest = app.metadataCache.getFirstLinkpathDest(cleanPath, ctx.sourcePath);
-      if (!(dest instanceof TFile) || dest.extension !== 'penbook') continue;
+      if (!(dest instanceof TFile) || !isNotebookExtension(dest.extension)) continue;
       const child = new PenbookEmbedChild(this, embedEl, dest, cleanSubpath(subpath), ctx.sourcePath);
       ctx.addChild(child);
     }
@@ -372,9 +382,9 @@ export class PenbookEmbedManager {
         })())
       : null;
 
-    if (!dest || dest.extension !== 'penbook') {
+    if (!dest || !isNotebookExtension(dest.extension)) {
       el.empty();
-      el.createDiv({ cls: 'pb-embed-error', text: '找不到 Penbook 笔记本' });
+      el.createDiv({ cls: 'pb-embed-error', text: '找不到 InkFlow 笔记本' });
       return;
     }
 
@@ -422,7 +432,7 @@ export class PenbookEmbedManager {
       container.empty();
       container.addClass('pb-embed-host');
       const errCard = container.createDiv({ cls: 'pb-embed-card pb-embed-error' });
-      errCard.createSpan({ text: `无法渲染 Penbook 预览：${file.basename}` });
+      errCard.createSpan({ text: `无法渲染 InkFlow 预览：${file.basename}` });
     }
   }
 

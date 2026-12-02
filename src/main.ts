@@ -1,16 +1,16 @@
 import { Plugin, PluginSettingTab, Setting, Notice, TFile, normalizePath, Menu, Modal, WorkspaceLeaf, FileView } from 'obsidian';
-import { newBook, newPage, Notebook, Paper, Pen, InkProfile, clone, parseBook, normalizeInfinitePaper } from './model';
+import { NOTEBOOK_EXT, NOTEBOOK_EXTENSIONS, isNotebookExtension, isNotebookPath, newBook, newPage, Notebook, Paper, Pen, InkProfile, clone, parseBook, normalizeInfinitePaper } from './model';
 import { notebookWizard, PAPER_NAMES, coverPreview, paperPreview } from './templates';
 import { PRESET_COLORS } from './palette';
 import { form, pickFile } from './dialogs';
-import { PenbookView, PdfPenbookView, VIEW_TYPE, PDF_VIEW_TYPE, RenderQuality } from './view';
-import { migratePdfSidecar } from './pdf-sidecar';
+import { InkFlowView, PdfInkFlowView, VIEW_TYPE, PDF_VIEW_TYPE, RenderQuality } from './view';
+import { DEFAULT_SIDECAR_FOLDER, migratePdfSidecar } from './pdf-sidecar';
 import { registerIcons } from './icons';
 import { installTooltips } from './tooltips';
 import { SHORTCUTS, shortcutHint } from './shortcuts';
 import { SelectionClipboard } from './selection-clipboard';
 import { PenFavorite, normalizePenFavorites } from './pen-favorites';
-import { PenbookEmbedManager } from './embed';
+import { PenbookEmbedManager as InkFlowEmbedManager } from './embed';
 import { LibraryIndex } from './library-index';
 
 export type NormalPen = 'fountain' | 'ballpoint' | 'brush';
@@ -24,67 +24,70 @@ export interface Preferences {
   colorHistory:string[]; inkProfiles:Partial<Record<Pen,InkProfile>>; eraserPrecision:'fine'|'standard'; eraserOnly:'all'|'highlighter'|'tape'; eraserAutoPrevious:boolean;
   penEnabled:boolean; scrollDirection:'vertical'|'horizontal'; showResolved:boolean;
   penFavorites?:PenFavorite[]; gridSnap?:boolean; renderQuality?:RenderQuality;
-  openPdfWithPenbook?:boolean; pdfAnnotationFolder?:string;
+  openPdfWithInkFlow?:boolean; openPdfWithPenbook?:boolean; pdfAnnotationFolder?:string;
 }
-export const DEFAULTS:Preferences={folder:'手写笔记',paper:'ruled',pen:'fountain',normalPen:'fountain',penColor:'#000000',penWidth:3,pressure:1,fingerInk:false,leftHanded:false,toolbarBottom:false,language:'zh',exportScale:1.5,eraser:'stroke',customColors:[],presetColors:PRESET_COLORS,colorHistory:[],inkProfiles:{},eraserPrecision:'standard',eraserOnly:'all',eraserAutoPrevious:false,penEnabled:true,scrollDirection:'vertical',showResolved:false,penFavorites:normalizePenFavorites(),gridSnap:false,renderQuality:'high',openPdfWithPenbook:false,pdfAnnotationFolder:'.penbook-annotations'};
+export const DEFAULTS:Preferences={folder:'手写笔记',paper:'ruled',pen:'fountain',normalPen:'fountain',penColor:'#000000',penWidth:3,pressure:1,fingerInk:false,leftHanded:false,toolbarBottom:false,language:'zh',exportScale:1.5,eraser:'stroke',customColors:[],presetColors:PRESET_COLORS,colorHistory:[],inkProfiles:{},eraserPrecision:'standard',eraserOnly:'all',eraserAutoPrevious:false,penEnabled:true,scrollDirection:'vertical',showResolved:false,penFavorites:normalizePenFavorites(),gridSnap:false,renderQuality:'high',openPdfWithInkFlow:false,pdfAnnotationFolder:DEFAULT_SIDECAR_FOLDER};
 
-export default class PenbookPlugin extends Plugin {
+export default class InkFlowPlugin extends Plugin {
   settings:Preferences={...DEFAULTS};
   selectionClipboard:SelectionClipboard|null=null;
-  embedManager?:PenbookEmbedManager;
+  embedManager?:InkFlowEmbedManager;
   libraryIndex=new LibraryIndex();
   private patchedPdfViews=new WeakSet<object>();
   private bypassNativeOnce=new WeakMap<WorkspaceLeaf,string>();
   async onload(){
     registerIcons();
     this.register(installTooltips());
-    this.settings={...DEFAULTS,...await this.loadData()};
+    const loaded=await this.loadData();
+    this.settings={...DEFAULTS,...loaded};
     this.settings.presetColors=[...new Set([...this.settings.presetColors,...this.settings.customColors])];this.settings.inkProfiles={...this.settings.inkProfiles};this.settings.colorHistory=[...this.settings.colorHistory];
     this.settings.penFavorites=normalizePenFavorites(this.settings.penFavorites);this.settings.gridSnap=Boolean(this.settings.gridSnap);
     if(!ALL_PENS.includes(this.settings.pen))this.settings.pen='fountain';
     if(!NORMAL_PENS.includes(this.settings.normalPen))this.settings.normalPen=NORMAL_PENS.includes(this.settings.pen as NormalPen)?(this.settings.pen as NormalPen):'fountain';
-    this.settings.openPdfWithPenbook=Boolean(this.settings.openPdfWithPenbook);
-    this.settings.pdfAnnotationFolder=normalizePath(this.settings.pdfAnnotationFolder?.trim()||'.penbook-annotations');
+    this.settings.openPdfWithInkFlow=Boolean(loaded?.openPdfWithInkFlow??loaded?.openPdfWithPenbook??false);
+    this.settings.pdfAnnotationFolder=normalizePath(this.settings.pdfAnnotationFolder?.trim()||DEFAULT_SIDECAR_FOLDER);
     if(!['standard','high','ultra'].includes(this.settings.renderQuality??''))this.settings.renderQuality='high';
     await this.loadLibraryIndex();
-    this.registerView(VIEW_TYPE,leaf=>new PenbookView(leaf,this));this.registerExtensions(['penbook'],VIEW_TYPE);
-    this.registerView(PDF_VIEW_TYPE,leaf=>new PdfPenbookView(leaf,this));
+    this.registerView(VIEW_TYPE,leaf=>new InkFlowView(leaf,this));this.registerExtensions([...NOTEBOOK_EXTENSIONS],VIEW_TYPE);
+    this.registerView(PDF_VIEW_TYPE,leaf=>new PdfInkFlowView(leaf,this));
     this.addRibbonIcon('pb-pen','新建手写笔记本',()=>void this.createNotebook());
     this.addCommand({id:'new-notebook',name:'新建手写笔记本',callback:()=>void this.createNotebook()});
     this.addCommand({id:'new-infinite-notebook',name:'新建无界笔记',callback:()=>void this.createInfiniteNotebook()});
     this.addCommand({id:'library',name:'笔记本列表',callback:()=>new Library(this).open()});
-    this.addCommand({id:'annotate-pdf',name:'用 Penbook 直接批注 PDF',callback:async()=>{const pdf=await pickFile(this.app,f=>f.extension==='pdf','选择库中的 PDF');if(pdf)await this.openPdfInPenbook(pdf);}});
+    this.addCommand({id:'annotate-pdf',name:'用 InkFlow 直接批注 PDF',callback:async()=>{const pdf=await pickFile(this.app,f=>f.extension==='pdf','选择库中的 PDF');if(pdf)await this.openPdfInInkFlow(pdf);}});
     this.addCommand({id:'import-pdf',name:'从 PDF 创建独立手写笔记本',callback:()=>void this.fromPdf()});
     for(const [id,label] of SHORTCUTS){
       const hint=shortcutHint(id),name=hint?`${label}（${hint}）`:label;
-      this.addCommand({id,name,checkCallback:checking=>{const v=this.app.workspace.getActiveViewOfType(PenbookView),target=document.activeElement?.closest('.prompt')?null:document.activeElement;if(!v||!v.canShortcut(id,target))return false;if(!checking)void v.executeShortcut(id,false,target).catch(error=>{console.error('Penbook',error);new Notice(String(error));});return true;}});
+      this.addCommand({id,name,checkCallback:checking=>{const v=this.app.workspace.getActiveViewOfType(InkFlowView),target=document.activeElement?.closest('.prompt')?null:document.activeElement;if(!v||!v.canShortcut(id,target))return false;if(!checking)void v.executeShortcut(id,false,target).catch(error=>{console.error('InkFlow',error);new Notice(String(error));});return true;}});
     }
     this.registerEvent(this.app.workspace.on('file-menu',(menu,file)=>{
       if(file instanceof TFile && file.extension==='pdf'){
-        menu.addItem(i=>i.setTitle('用 Penbook 批注 PDF').setIcon('pb-pen').onClick(()=>void this.openPdfInPenbook(file)));
+        menu.addItem(i=>i.setTitle('用 InkFlow 批注 PDF').setIcon('pb-pen').onClick(()=>void this.openPdfInInkFlow(file)));
         menu.addItem(i=>i.setTitle('从 PDF 创建独立手写笔记本').setIcon('pb-import').onClick(()=>void this.fromPdf(file)));
       }
-      if(file instanceof TFile && file.extension==='penbook')menu.addItem(i=>i.setTitle('复制笔记本').setIcon('pb-copy').onClick(()=>void this.duplicate(file)));
+      if(file instanceof TFile && isNotebookExtension(file.extension))menu.addItem(i=>i.setTitle('复制笔记本').setIcon('pb-copy').onClick(()=>void this.duplicate(file)));
     }));
     this.registerEvent(this.app.workspace.on('active-leaf-change',leaf=>this.enhancePdfLeaf(leaf)));
     this.registerEvent(this.app.workspace.on('file-open',()=>{for(const leaf of this.app.workspace.getLeavesOfType('pdf'))this.enhancePdfLeaf(leaf);}));
     this.registerEvent(this.app.workspace.on('layout-change',()=>{for(const leaf of this.app.workspace.getLeavesOfType('pdf'))this.enhancePdfLeaf(leaf);}));
     this.app.workspace.onLayoutReady(()=>{for(const leaf of this.app.workspace.getLeavesOfType('pdf'))this.enhancePdfLeaf(leaf);});
-    this.registerObsidianProtocolHandler('penbook',async params=>{
+    const handleProtocol=async(params:Record<string,string>)=>{
       if(params.vault&&params.vault!==this.app.vault.getName())return;
-      const file=this.app.vault.getAbstractFileByPath(normalizePath(params.file??''));if(!(file instanceof TFile)||file.extension!=='penbook')return;
+      const file=this.app.vault.getAbstractFileByPath(normalizePath(params.file??''));if(!(file instanceof TFile)||!isNotebookExtension(file.extension))return;
       const leaf=this.app.workspace.getLeaf(false);await leaf.openFile(file);
-      if(leaf.view instanceof PenbookView){
+      if(leaf.view instanceof InkFlowView){
         if(params.bookmark)leaf.view.goToBookmarkId(params.bookmark);
         else if(params.page)leaf.view.goToId(params.page);
       }
-    });
-    this.embedManager=new PenbookEmbedManager(this);
+    };
+    this.registerObsidianProtocolHandler('inkflow',handleProtocol);
+    this.registerObsidianProtocolHandler('penbook',handleProtocol);
+    this.embedManager=new InkFlowEmbedManager(this);
     this.embedManager.register(this);
-    this.registerEvent(this.app.vault.on('modify',file=>{if(file instanceof TFile&&file.extension==='penbook')this.libraryIndex.invalidate(file.path);}));
-    this.registerEvent(this.app.vault.on('delete',file=>{if(file instanceof TFile&&file.extension==='penbook')this.libraryIndex.invalidate(file.path);}));
-    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFile){if(file.extension==='penbook')this.libraryIndex.rename(oldPath,file.path);else if(oldPath.endsWith('.penbook'))this.libraryIndex.invalidate(oldPath);if(file.extension==='pdf')void migratePdfSidecar(this.app,oldPath,file.path,this.settings.pdfAnnotationFolder);}}));
-    this.addSettingTab(new PenbookSettings(this));
+    this.registerEvent(this.app.vault.on('modify',file=>{if(file instanceof TFile&&isNotebookExtension(file.extension))this.libraryIndex.invalidate(file.path);}));
+    this.registerEvent(this.app.vault.on('delete',file=>{if(file instanceof TFile&&isNotebookExtension(file.extension))this.libraryIndex.invalidate(file.path);}));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFile){if(isNotebookExtension(file.extension))this.libraryIndex.rename(oldPath,file.path);else if(isNotebookPath(oldPath))this.libraryIndex.invalidate(oldPath);if(file.extension==='pdf')void migratePdfSidecar(this.app,oldPath,file.path,this.settings.pdfAnnotationFolder);}}));
+    this.addSettingTab(new InkFlowSettings(this));
   }
   onunload(){
     void this.embedManager?.unload();
@@ -117,8 +120,8 @@ export default class PenbookPlugin extends Plugin {
   async createNotebook(title?:string,book?:Notebook){
     if(!title){const draft=await notebookWizard(this.app,this.settings.paper);if(!draft)return;book=draft;title=draft.title;}
     const safe=title.replace(/[\\/:*?"<>|#\[\]]/g,'-'),folder=await this.folder(this.settings.folder);
-    const path=await this.unique(`${folder?folder+'/':''}${safe}.penbook`);const file=await this.app.vault.create(path,JSON.stringify(book??newBook(title,this.settings.paper)));
-    const leaf=this.app.workspace.getLeaf(false);await leaf.openFile(file);return leaf.view instanceof PenbookView?leaf.view:undefined;
+    const path=await this.unique(`${folder?folder+'/':''}${safe}.${NOTEBOOK_EXT}`);const file=await this.app.vault.create(path,JSON.stringify(book??newBook(title,this.settings.paper)));
+    const leaf=this.app.workspace.getLeaf(false);await leaf.openFile(file);return leaf.view instanceof InkFlowView?leaf.view:undefined;
   }
   async createInfiniteNotebook(){
     const draft=await notebookWizard(this.app,normalizeInfinitePaper(this.settings.paper),'infinite');
@@ -126,7 +129,7 @@ export default class PenbookPlugin extends Plugin {
     return this.createNotebook(draft.title,draft);
   }
   async duplicate(file:TFile){const b=parseBook(await this.app.vault.read(file));b.title+=' 副本';b.created=new Date().toISOString();await this.createNotebook(b.title,b);}
-  async openPdfInPenbook(file:TFile,leaf?:WorkspaceLeaf){
+  async openPdfInInkFlow(file:TFile,leaf?:WorkspaceLeaf){
     const target=leaf??this.app.workspace.getLeaf(false);
     this.bypassNativeOnce.delete(target);
     await target.setViewState({type:PDF_VIEW_TYPE,active:true,state:{file:file.path}});
@@ -145,11 +148,11 @@ export default class PenbookPlugin extends Plugin {
     if(!file||file.extension!=='pdf')return;
     if(!this.patchedPdfViews.has(view)){
       this.patchedPdfViews.add(view);
-      view.addAction('pb-pen','用 Penbook 批注 PDF',()=>{const current=view.file;if(current&&current.extension==='pdf')void this.openPdfInPenbook(current,leaf);});
+      view.addAction('pb-pen','用 InkFlow 批注 PDF',()=>{const current=view.file;if(current&&current.extension==='pdf')void this.openPdfInInkFlow(current,leaf);});
     }
-    if(this.settings.openPdfWithPenbook){
+    if(this.settings.openPdfWithInkFlow){
       if(this.bypassNativeOnce.get(leaf)===file.path)return;
-      void this.openPdfInPenbook(file,leaf);
+      void this.openPdfInInkFlow(file,leaf);
     }
   }
   async fromPdf(file?:TFile){const pdf=file??await pickFile(this.app,f=>f.extension==='pdf','选择库中的 PDF');if(!pdf)return;const view=await this.createNotebook(pdf.basename);if(view)await view.importVaultFile(pdf,true);}
@@ -157,11 +160,11 @@ export default class PenbookPlugin extends Plugin {
 export const PAPERS=PAPER_NAMES;
 
 class Library extends Modal {
-  constructor(private plugin:PenbookPlugin){super(plugin.app);}
+  constructor(private plugin:InkFlowPlugin){super(plugin.app);}
   async onOpen(){
-    this.titleEl.setText('Penbook · 笔记本');const search=this.contentEl.createEl('input',{attr:{placeholder:'搜索名称、标签、书签、页面内容…',type:'search'}});search.addClass('pb-library-search');
+    this.titleEl.setText('InkFlow · 笔记本');const search=this.contentEl.createEl('input',{attr:{placeholder:'搜索名称、标签、书签、页面内容…',type:'search'}});search.addClass('pb-library-search');
     const list=this.contentEl.createDiv('pb-library');
-    const files=this.app.vault.getFiles().filter(f=>f.extension==='penbook').sort((a,b)=>b.stat.mtime-a.stat.mtime);
+    const files=this.app.vault.getFiles().filter(f=>isNotebookExtension(f.extension)).sort((a,b)=>b.stat.mtime-a.stat.mtime);
     const fileByPath=new Map(files.map(f=>[f.path,f]));
     const entries=await this.plugin.libraryIndex.getEntries(files,file=>this.app.vault.read(file));
     if(this.plugin.libraryIndex.dirty)void this.plugin.saveLibraryIndex();
@@ -181,22 +184,22 @@ class Library extends Modal {
     };search.oninput=draw;draw();
   }
 }
-class PenbookSettings extends PluginSettingTab {
-  constructor(private plugin:PenbookPlugin){super(plugin.app,plugin);}
-  display(){const el=this.containerEl;el.empty();new Setting(el).setName('Penbook 手写笔记').setHeading();
+class InkFlowSettings extends PluginSettingTab {
+  constructor(private plugin:InkFlowPlugin){super(plugin.app,plugin);}
+  display(){const el=this.containerEl;el.empty();new Setting(el).setName('InkFlow 手写笔记').setHeading();
     new Setting(el).setName('新笔记本文件夹').addText(t=>t.setValue(this.plugin.settings.folder).onChange(async v=>{this.plugin.settings.folder=normalizePath(v||'手写笔记');await this.plugin.saveSettings();}));
     new Setting(el).setName('默认纸张').addDropdown(d=>d.addOptions(PAPERS).setValue(this.plugin.settings.paper).onChange(async v=>{this.plugin.settings.paper=v as Paper;await this.plugin.saveSettings();}));
     new Setting(el).setName('默认墨水颜色').addColorPicker(c=>c.setValue(this.plugin.settings.penColor).onChange(async v=>{this.plugin.settings.penColor=v;await this.plugin.saveSettings();}));
     new Setting(el).setName('默认笔宽').addSlider(s=>s.setLimits(1,20,1).setValue(this.plugin.settings.penWidth).setDynamicTooltip().onChange(async v=>{this.plugin.settings.penWidth=v;await this.plugin.saveSettings();}));
     new Setting(el).setName('压感响应').setDesc('小于 1 时轻触更粗，大于 1 时需要更大压力。').addSlider(s=>s.setLimits(.3,2,.1).setValue(this.plugin.settings.pressure).setDynamicTooltip().onChange(async v=>{this.plugin.settings.pressure=v;await this.plugin.saveSettings();}));
-    new Setting(el).setName('画布清晰度').setDesc('调高可让笔迹与 PDF 细节更锐利；超长 PDF 在平板上若显存吃紧可切回标准。').addDropdown(d=>d.addOptions({standard:'标准（最高 2×，省内存）',high:'高清（最高 3×，推荐）',ultra:'超清（最高 4×，高显存）'}).setValue(this.plugin.settings.renderQuality??'high').onChange(async v=>{this.plugin.settings.renderQuality=v as RenderQuality;await this.plugin.saveSettings();for(const type of[VIEW_TYPE,PDF_VIEW_TYPE])for(const leaf of this.app.workspace.getLeavesOfType(type))if(leaf.view instanceof PenbookView)leaf.view.refreshRenderQuality();}));
-    new Setting(el).setName('默认直接用 Penbook 打开 PDF').setDesc('开启后点击库中的 PDF 文件会直接进入 Penbook 批注模式，顶部按钮可随时切回原生 PDF 阅读器。').addToggle(t=>t.setValue(Boolean(this.plugin.settings.openPdfWithPenbook)).onChange(async v=>{this.plugin.settings.openPdfWithPenbook=v;await this.plugin.saveSettings();}));
-    new Setting(el).setName('PDF 批注笔迹目录').setDesc('存放 PDF 伴生笔迹文件的隐藏目录，默认在文件列表中不可见，且仅保存轻量笔迹不复制原 PDF。').addText(t=>t.setValue(this.plugin.settings.pdfAnnotationFolder||'.penbook-annotations').onChange(async v=>{this.plugin.settings.pdfAnnotationFolder=normalizePath(v.trim()||'.penbook-annotations');await this.plugin.saveSettings();}));
+    new Setting(el).setName('画布清晰度').setDesc('调高可让笔迹与 PDF 细节更锐利；超长 PDF 在平板上若显存吃紧可切回标准。').addDropdown(d=>d.addOptions({standard:'标准（最高 2×，省内存）',high:'高清（最高 3×，推荐）',ultra:'超清（最高 4×，高显存）'}).setValue(this.plugin.settings.renderQuality??'high').onChange(async v=>{this.plugin.settings.renderQuality=v as RenderQuality;await this.plugin.saveSettings();for(const type of[VIEW_TYPE,PDF_VIEW_TYPE])for(const leaf of this.app.workspace.getLeavesOfType(type))if(leaf.view instanceof InkFlowView)leaf.view.refreshRenderQuality();}));
+    new Setting(el).setName('默认直接用 InkFlow 打开 PDF').setDesc('开启后点击库中的 PDF 文件会直接进入 InkFlow 批注模式，顶部按钮可随时切回原生 PDF 阅读器。').addToggle(t=>t.setValue(Boolean(this.plugin.settings.openPdfWithInkFlow)).onChange(async v=>{this.plugin.settings.openPdfWithInkFlow=v;await this.plugin.saveSettings();}));
+    new Setting(el).setName('PDF 批注笔迹目录').setDesc('存放 PDF 伴生笔迹文件的隐藏目录，默认在文件列表中不可见，且兼容自动读取旧 .penbook-annotations 目录中的批注。').addText(t=>t.setValue(this.plugin.settings.pdfAnnotationFolder||DEFAULT_SIDECAR_FOLDER).onChange(async v=>{this.plugin.settings.pdfAnnotationFolder=normalizePath(v.trim()||DEFAULT_SIDECAR_FOLDER);await this.plugin.saveSettings();}));
     for(const [key,name,desc] of [['fingerInk','允许手指书写','关闭时手指只负责平移和双指缩放，S Pen 与鼠标负责书写。'],['leftHanded','左手布局','将页面导航放在右侧。'],['toolbarBottom','工具栏放在底部','适合平板横屏书写。']] as const)new Setting(el).setName(name).setDesc(desc).addToggle(t=>t.setValue(this.plugin.settings[key]).onChange(async v=>{this.plugin.settings[key]=v;await this.plugin.saveSettings();}));
     new Setting(el).setName('画布快捷键').setHeading();
-    el.createEl('p',{text:'快捷键仅在 Penbook 画布中生效；输入文字时保留原生编辑快捷键。Mod 在 macOS 上为 Cmd，其他平台为 Ctrl。可在 Obsidian 的快捷键设置中搜索 Penbook，为以下命令另绑按键。'});
+    el.createEl('p',{text:'快捷键仅在 InkFlow 画布中生效；输入文字时保留原生编辑快捷键。Mod 在 macOS 上为 Cmd，其他平台为 Ctrl。可在 Obsidian 的快捷键设置中搜索 InkFlow，为以下命令另绑按键。'});
     const shortcuts=el.createEl('table'),head=shortcuts.createEl('thead').createEl('tr');head.createEl('th',{text:'操作'});head.createEl('th',{text:'默认按键'});const body=shortcuts.createEl('tbody');for(const [,name,keys]of SHORTCUTS){const row=body.createEl('tr');row.createEl('td',{text:name});row.createEl('td',{text:keys.join(' / ')||'可在快捷键设置中绑定'});}
-    el.createEl('p',{text:'方向键移动 1 像素，Shift + 方向键移动 10 像素。复制或剪切后可切换到另一本 Penbook 粘贴选区。'});
-    el.createEl('p',{text:'运行时完全本地。OCR、手写转文本与识别搜索暂未实现；同步、录音与窗口管理不属于插件范围。'});
+    el.createEl('p',{text:'方向键移动 1 像素，Shift + 方向键移动 10 像素。复制或剪切后可切换到另一本 InkFlow / Penbook 笔记本粘贴选区。'});
+    el.createEl('p',{text:'运行时完全本地，新建笔记本使用 .inkflow 后缀，并双兼容打开和嵌入旧版 .penbook 文件。'});
   }
 }

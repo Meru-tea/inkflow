@@ -46,8 +46,13 @@ export const isInfiniteBook = (book?: Pick<Notebook, 'mode'>): boolean => book?.
 export function normalizeInfinitePaper(paper: Paper): InfinitePaper {
   return (INFINITE_PAPERS as readonly string[]).includes(paper) ? (paper as InfinitePaper) : 'dots';
 }
+export const NOTEBOOK_EXT = 'inkflow';
+export const LEGACY_NOTEBOOK_EXT = 'penbook';
+export const NOTEBOOK_EXTENSIONS: readonly string[] = [NOTEBOOK_EXT, LEGACY_NOTEBOOK_EXT];
+export const isNotebookExtension = (ext?: string): boolean => ext === NOTEBOOK_EXT || ext === LEGACY_NOTEBOOK_EXT;
+export const isNotebookPath = (path: string): boolean => /\.(inkflow|penbook)$/i.test(path);
 export interface Notebook {
-  format: 'penbook'; version: 1; title: string; cover: string; tags: string[];
+  format: 'inkflow' | 'penbook'; version: 1; title: string; cover: string; tags: string[];
   created: string; modified: string; pages: Page[]; resources: Record<string, Resource>;
   coverStyle?:string; spineColor?:string; hasCover?:boolean; language?:string;
   mode?: BookMode; viewport?: Viewport; bookmarks?: ViewportBookmark[];
@@ -62,16 +67,16 @@ export function newBook(title = '未命名笔记本', paper: Paper = 'ruled', mo
   const now = new Date().toISOString();
   if (mode === 'infinite') {
     return {
-      format: 'penbook', version: 1, title, cover: '#7f6df2', tags: [], created: now, modified: now,
+      format: 'inkflow', version: 1, title, cover: '#7f6df2', tags: [], created: now, modified: now,
       pages: [newPage(normalizeInfinitePaper(paper))], resources: {},
       mode: 'infinite', viewport: { x: 0, y: 0, zoom: 1, showGuides: false }, bookmarks: [],
     };
   }
-  return { format: 'penbook', version: 1, title, cover: '#7f6df2', tags: [], created: now, modified: now, pages: [newPage(paper)], resources: {} };
+  return { format: 'inkflow', version: 1, title, cover: '#7f6df2', tags: [], created: now, modified: now, pages: [newPage(paper)], resources: {} };
 }
 export function parseBook(text: string): Notebook {
   const b = JSON.parse(text);
-  if (b.format !== 'penbook' || b.version !== 1 || !Array.isArray(b.pages) || !b.pages.length || typeof b.resources !== 'object' || !b.resources) throw new Error('无法识别笔记本格式或版本，原文件未被修改。');
+  if ((b.format !== 'inkflow' && b.format !== 'penbook') || b.version !== 1 || !Array.isArray(b.pages) || !b.pages.length || typeof b.resources !== 'object' || !b.resources) throw new Error('无法识别笔记本格式或版本，原文件未被修改。');
   if (b.pages.length > 10000) throw new Error('页面数量超出支持范围。');
   if (b.mode !== undefined && b.mode !== 'paged' && b.mode !== 'infinite') throw new Error('笔记本模式不受支持，原文件未被修改。');
   if (b.viewport !== undefined) {

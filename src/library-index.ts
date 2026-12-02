@@ -121,7 +121,7 @@ function sanitizeEntry(raw: unknown): LibraryEntry | null {
   return entry;
 }
 
-/** Incremental mtime/size-keyed metadata index for `.penbook` files in the vault. */
+/** Incremental mtime/size-keyed metadata index for `.inkflow` and legacy `.penbook` files in the vault. */
 export class LibraryIndex {
   private entries = new Map<string, LibraryEntry>();
   private _dirty = false;

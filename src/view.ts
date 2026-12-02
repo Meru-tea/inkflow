@@ -1,6 +1,6 @@
 import { FileView, Platform, TextFileView, WorkspaceLeaf, Notice, Menu, TFile, normalizePath, Setting, Scope } from 'obsidian';
-import PenbookPlugin, { PAPERS } from './main';
-import { Notebook, Page, Item, Point, Pen, Shape, Paper, InkProfile, Resource, DEFAULT_INK, ViewportBookmark, isInfiniteBook, uid, clone, newBook, newPage, parseBook, item, stroke, contains, localPoint, inPolygon, encode, decode, resourceUrl } from './model';
+import InkFlowPlugin, { PAPERS } from './main';
+import { Notebook, Page, Item, Point, Pen, Shape, Paper, InkProfile, Resource, DEFAULT_INK, NOTEBOOK_EXT, isNotebookExtension, ViewportBookmark, isInfiniteBook, uid, clone, newBook, newPage, parseBook, item, stroke, contains, localPoint, inPolygon, encode, decode, resourceUrl } from './model';
 import { Renderer } from './render';
 import { PDFs } from './pdf';
 import { readPdfSidecar, writePdfSidecar } from './pdf-sidecar';
@@ -29,8 +29,8 @@ import { CONNECTABLE_SHAPES, ConnectorItem, ConnectorRoute, adjustSnappedShape, 
 import { PdfSearchController, PdfSearchMatch, drawSearchHighlights } from './pdf-search';
 import { formatEmbedLink } from './embed';
 
-export const VIEW_TYPE='penbook-view';
-export const PDF_VIEW_TYPE='penbook-pdf-view';
+export const VIEW_TYPE='inkflow-view';
+export const PDF_VIEW_TYPE='inkflow-pdf-view';
 const AUTO_SHAPE_MOVE_THRESHOLD=8;
 type Tool='pen'|'eraser'|'lasso'|'shape'|'text'|'sticky'|'link'|'table'|'hand'|'laser'|'tape';
 interface Surface {page:Page;sheet:HTMLElement;bg:HTMLCanvasElement;ink:HTMLCanvasElement;ui:HTMLCanvasElement;text:HTMLElement;epoch:number;visible?:boolean;backgroundReady?:boolean;controller?:AbortController;paintVersion?:number;images?:Map<string,HTMLImageElement>;}
@@ -116,7 +116,7 @@ export function computeZoomScrollDelta(
   return{dx:afterSheet.left+u*afterSheet.width-afterAnchor[0],dy:afterSheet.top+v*afterSheet.height-afterAnchor[1]};
 }
 
-export class PenbookView extends TextFileView {
+export class InkFlowView extends TextFileView {
   book:Notebook=newBook();index=0;valid=false;raw='';
   get infinite(){return isInfiniteBook(this.book);}
   camera:Camera={x:0,y:0,zoom:1};showGuides=false;
@@ -170,7 +170,7 @@ export class PenbookView extends TextFileView {
   private lassoMode:LassoMode='lasso';private activeGuides:AlignmentGuide[]=[];private connectorRoute:ConnectorRoute='straight';
   private pdfSearch?:PdfSearchController;private activeBookmarkId?:string;
   private dragScrollFrame?:number;private crossPageTarget?:Surface;
-  constructor(leaf:WorkspaceLeaf,public plugin:PenbookPlugin){super(leaf);this.pdfs=new PDFs(p=>plugin.asset(p),path=>this.readVaultBinary(path));this.pdfs.setBackgroundCacheBudget(renderQualityConfig(plugin.settings.renderQuality).pdfCacheBytes);this.pen=plugin.settings.pen??'fountain';this.color=plugin.settings.penColor;this.width=plugin.settings.penWidth;this.fingerInk=plugin.settings.fingerInk;this.scope=new Scope(this.app.scope);this.scope.register(null,null,e=>this.key(e)?false:undefined);}
+  constructor(leaf:WorkspaceLeaf,public plugin:InkFlowPlugin){super(leaf);this.pdfs=new PDFs(p=>plugin.asset(p),path=>this.readVaultBinary(path));this.pdfs.setBackgroundCacheBudget(renderQualityConfig(plugin.settings.renderQuality).pdfCacheBytes);this.pen=plugin.settings.pen??'fountain';this.color=plugin.settings.penColor;this.width=plugin.settings.penWidth;this.fingerInk=plugin.settings.fingerInk;this.scope=new Scope(this.app.scope);this.scope.register(null,null,e=>this.key(e)?false:undefined);}
   protected async readVaultBinary(vaultPath:string):Promise<Uint8Array>{
     const file=this.app.vault.getAbstractFileByPath(normalizePath(vaultPath));
     if(file instanceof TFile)return new Uint8Array(await this.app.vault.readBinary(file));
@@ -193,7 +193,7 @@ export class PenbookView extends TextFileView {
     }
   }
   refreshRenderQuality(){if(!this.valid||this.closed)return;this.pdfs.setBackgroundCacheBudget(renderQualityConfig(this.plugin.settings.renderQuality).pdfCacheBytes);if(this.infinite){this.renderInfiniteFrame(true);return;}const left=this.stage?.scrollLeft??0,top=this.stage?.scrollTop??0;this.drawPages();if(this.stage){this.stage.scrollLeft=left;this.stage.scrollTop=top;}}
-  getViewType(){return VIEW_TYPE;}getDisplayText(){return this.file?.basename??'Penbook';}getIcon(){return 'pb-pen';}
+  getViewType(){return VIEW_TYPE;}getDisplayText(){return this.file?.basename??'InkFlow';}getIcon(){return 'pb-pen';}
   getViewData(){if(!this.valid)return this.raw;if(!this.dirty&&!this.gesture&&this.raw)return this.raw;return JSON.stringify(this.book);}
   private dataFingerprint(data:string):string{
     const n=data.length;let h=n;const step=Math.max(1,Math.floor(n/256));
@@ -213,7 +213,7 @@ export class PenbookView extends TextFileView {
       if(file&&this.plugin?.unique&&this.app?.vault?.create){
         const dir=file.parent?.path&&file.parent.path!=='/'?file.parent.path:'';
         const stamp=new Date().toISOString().replace(/[:.]/g,'-');
-        const candidate=`${dir?dir+'/':''}${file.basename}.sync-conflict-${stamp}.penbook`;
+        const candidate=`${dir?dir+'/':''}${file.basename}.sync-conflict-${stamp}.${NOTEBOOK_EXT}`;
         void this.run(async()=>{
           const path=await this.plugin.unique(candidate);
           await this.app.vault.create(path,data);
@@ -234,7 +234,7 @@ export class PenbookView extends TextFileView {
     this.pdfSearch?.destroy();this.pdfSearch=undefined;this.activeGuides=[];this.activeBookmarkId=undefined;
     this.camera={x:0,y:0,zoom:1};this.showGuides=false;this.minimapVisible=false;this.spacePanning=false;this.middlePan=undefined;this.infinitePinch=undefined;this.sidebarInitBook=undefined;if(this.cameraSaveTimer!==undefined){window.clearTimeout(this.cameraSaveTimer);this.cameraSaveTimer=undefined;}if(this.infiniteFrame!==undefined){cancelAnimationFrame(this.infiniteFrame);this.infiniteFrame=undefined;}}
   async onOpen(){this.closed=false;this.contentEl.addClass('pb-view-content');
-    this.wasActive=this.app.workspace.getActiveViewOfType(PenbookView)===this;
+    this.wasActive=this.app.workspace.getActiveViewOfType(InkFlowView)===this;
     this.registerEvent(this.app.workspace.on('active-leaf-change',leaf=>{const active=leaf?.view===this;if(this.wasActive&&!active)void this.run(()=>this.savePendingEdits());this.wasActive=active;}));
     // Obsidian waits for quit Tasks; an async beforeunload callback alone cannot
     // keep the window alive until the vault write has completed.
@@ -256,7 +256,7 @@ export class PenbookView extends TextFileView {
   async onUnloadFile(file:TFile){await this.savePendingEdits();await super.onUnloadFile(file);}
   async flushPending(){await this.savePendingEdits();}
   protected async savePendingEdits(){this.inlineEditor?.finish(true);await this.finishGesture(true);if(this.infinite&&this.valid)this.syncViewportToBook();await this.flush();}
-  private async run(fn:()=>void|Promise<void>){try{await fn();}catch(error){if(error instanceof Error&&['AbortError','RenderingCancelledException'].includes(error.name))return;console.error('Penbook',error);new Notice(`Penbook：${error instanceof Error?error.message:String(error)}`);}}
+  private async run(fn:()=>void|Promise<void>){try{await fn();}catch(error){if(error instanceof Error&&['AbortError','RenderingCancelledException'].includes(error.name))return;console.error('InkFlow',error);new Notice(`InkFlow：${error instanceof Error?error.message:String(error)}`);}}
   private snapshot():Snapshot{return this.snapshots.capture(this.book);}
   private trimHistory(){const maxEntries=Platform.isMobile?35:50,maxBytes=Platform.isMobile?24*1024*1024:64*1024*1024;while(this.undoStack.length>1&&(this.undoStack.length+this.redoStack.length>maxEntries||historyWeight([...this.undoStack,...this.redoStack])>maxBytes))this.undoStack.shift();while(this.redoStack.length>1&&(this.undoStack.length+this.redoStack.length>maxEntries||historyWeight([...this.undoStack,...this.redoStack])>maxBytes))this.redoStack.shift();}
   private push(before:Snapshot){this.undoStack.push(before);this.redoStack=[];this.trimHistory();}
@@ -474,7 +474,7 @@ export class PenbookView extends TextFileView {
       const thumbScale=Math.min(96/p.width,512/p.height),thumb=card.createEl('canvas');thumb.width=Math.max(1,Math.round(p.width*thumbScale));thumb.height=Math.max(1,Math.round(p.height*thumbScale));const ctx=thumb.getContext('2d')!;ctx.save();ctx.scale(thumbScale,thumbScale);this.renderer.paper(ctx,p);ctx.restore();
       card.createEl('span',{text:`${i+1}. ${p.title||'未命名页面'}`});if(p.bookmark)icon(card.createSpan({cls:'pb-page-star'}),'bookmark',18);if(p.locked){card.setAttribute('aria-label',`${p.title||`第 ${i+1} 页`} · 已锁定`);const badge=card.createSpan({cls:'pb-page-lock',attr:{title:'页面已锁定','aria-label':'页面已锁定'}});icon(badge,'lock',16);}
       card.onclick=()=>this.goTo(i);card.oncontextmenu=e=>{e.preventDefault();this.goTo(i);this.pageMenu(e);};card.onkeydown=e=>{if(e.key==='Enter')this.goTo(i);};
-      card.draggable=true;card.ondragstart=e=>e.dataTransfer?.setData('application/penbook-page',p.id);card.ondragover=e=>{if(e.dataTransfer?.types.includes('application/penbook-page'))e.preventDefault();};card.ondrop=e=>{e.preventDefault();const id=e.dataTransfer?.getData('application/penbook-page'),from=this.book.pages.findIndex(p=>p.id===id);if(from>=0&&from!==i){const before=this.snapshot();const [moved]=this.book.pages.splice(from,1);this.book.pages.splice(i,0,moved);this.index=i;this.changed(before);this.refreshPagesPreserveScroll();}};
+      card.draggable=true;card.ondragstart=e=>e.dataTransfer?.setData('application/inkflow-page',p.id);card.ondragover=e=>{if(e.dataTransfer?.types.includes('application/inkflow-page'))e.preventDefault();};card.ondrop=e=>{e.preventDefault();const id=e.dataTransfer?.getData('application/inkflow-page'),from=this.book.pages.findIndex(p=>p.id===id);if(from>=0&&from!==i){const before=this.snapshot();const [moved]=this.book.pages.splice(from,1);this.book.pages.splice(i,0,moved);this.index=i;this.changed(before);this.refreshPagesPreserveScroll();}};
       const paint=()=>void this.run(async()=>{if(signal.aborted||this.root.hasClass('pb-sidebar-hidden')||this.root.hasClass('pb-immersive'))return;const surface=this.surfaces.find(s=>s.page===p&&s.bg.width>1&&s.visible&&s.backgroundReady);const canvas=document.createElement('canvas');canvas.width=thumb.width;canvas.height=thumb.height;try{if(surface){canvas.getContext('2d')!.drawImage(surface.bg,0,0,canvas.width,canvas.height);}else await this.pdfs.background(canvas,p,this.book,this.renderer,thumbScale,signal);if(signal.aborted||epoch!==this.thumbEpoch||!card.isConnected)return;const ctx=canvas.getContext('2d')!;ctx.save();ctx.scale(thumbScale,thumbScale);await this.renderer.objects(ctx,p,this.book);ctx.restore();if(signal.aborted||epoch!==this.thumbEpoch||!card.isConnected)return;const c=thumb.getContext('2d')!;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,thumb.width,thumb.height);c.drawImage(canvas,0,0,thumb.width,thumb.height);}finally{canvas.width=canvas.height=1;}});
       this.thumbPainters.set(p.id,paint);if(i===this.index)paint();else{thumbnails.set(card,paint);thumbnailObserver.observe(card);}
     });
@@ -519,7 +519,7 @@ export class PenbookView extends TextFileView {
         };
         act('origin','更新为当前视角',()=>{bm.x=Math.round(this.camera.x*100)/100;bm.y=Math.round(this.camera.y*100)/100;bm.zoom=clampInfiniteZoom(this.camera.zoom);this.changed();this.drawInfiniteSidebar();new Notice(`已更新书签：${bm.title}`);});
         act('edit','重命名书签',async()=>{const v=await form(this.app,'重命名视角书签',[{key:'title',name:'名称',value:bm.title}]);if(!v||!v.title.trim())return;bm.title=v.title.trim();this.changed();this.drawInfiniteSidebar();});
-        act('link','复制书签链接',async()=>{if(!this.file)return;const url=`obsidian://penbook?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(this.file.path)}&bookmark=${encodeURIComponent(bm.id)}`;await navigator.clipboard.writeText(`[${this.book.title} · ${bm.title}](${url})`);new Notice('书签链接已复制');});
+        act('link','复制书签链接',async()=>{if(!this.file)return;const url=`obsidian://inkflow?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(this.file.path)}&bookmark=${encodeURIComponent(bm.id)}`;await navigator.clipboard.writeText(`[${this.book.title} · ${bm.title}](${url})`);new Notice('书签链接已复制');});
         act('delete','删除书签',()=>{this.book.bookmarks=(this.book.bookmarks??[]).filter(x=>x.id!==bm.id);this.changed();this.drawInfiniteSidebar();});
       }
     }
@@ -1476,7 +1476,7 @@ export class PenbookView extends TextFileView {
   private queueErase(g:Gesture,from:Point,to:Point){
     (g.eraseQueue??=[]).push({from,to});
     if(g.erasePending)return;
-    g.erasePending=this.drainErase(g).catch(error=>{if(this.gesture===g){g.eraseQueue=[];console.error('Penbook',error);new Notice(String(error));}}).finally(()=>{g.erasePending=undefined;});
+    g.erasePending=this.drainErase(g).catch(error=>{if(this.gesture===g){g.eraseQueue=[];console.error('InkFlow',error);new Notice(String(error));}}).finally(()=>{g.erasePending=undefined;});
   }
   private async drainErase(g:Gesture){
     while(this.gesture===g&&g.eraseQueue?.length){
@@ -1515,7 +1515,7 @@ export class PenbookView extends TextFileView {
         const changes=new Map(result.changes.map(change=>[change.id,change.items]));
         page.items=page.items.flatMap(o=>(changes.get(o.id)??[{item:o,clip:undefined}]).map(({item,clip})=>{if(clip!==undefined)this.renderer.cacheClip(item,clip);return item;}));
       }
-    }catch(error){if(this.gesture===g){console.error('Penbook',error);new Notice(String(error));}}
+    }catch(error){if(this.gesture===g){console.error('InkFlow',error);new Notice(String(error));}}
     if(this.gesture===g){g.finalized=true;this.finishGesture(true);}
   }
   private updateSelectionBar(){
@@ -1561,7 +1561,7 @@ export class PenbookView extends TextFileView {
     if(!this.infinite)this.button(this.selectionBar,'移至页面','移动或复制选区到其他页',()=>this.transferObjects());
     if(objects.every(o=>o.kind==='sticky'))this.button(this.selectionBar,'解决便签','标记或取消已解决',()=>mutate(()=>objects.forEach(o=>o.resolved=!o.resolved)));
   }
-  private copySelection(objects=this.page.items.filter(o=>this.selection.has(o.id)),notify=true){if(!objects.length)return;this.clipboard=selectionClipboard(objects,this.book);if(notify)new Notice('选区已复制，可切换到其他 Penbook 笔记本粘贴。');}
+  private copySelection(objects=this.page.items.filter(o=>this.selection.has(o.id)),notify=true){if(!objects.length)return;this.clipboard=selectionClipboard(objects,this.book);if(notify)new Notice('选区已复制，可切换到其他笔记本粘贴。');}
   private pasteSelection(){if(!this.clipboard)return;const before=this.snapshot(),copied=pasteItems(this.clipboard,this.book);
     if(this.infinite&&copied.length){const cb=contentBounds(copied,0),vr=visibleWorldRect(this.camera,this.stageSize());if(cb&&!rectsIntersect(cb,vr)){const dx=this.camera.x-(cb.x+cb.w/2),dy=this.camera.y-(cb.y+cb.h/2);for(const o of copied){o.x+=dx;o.y+=dy;}}}
     this.page.items.push(...copied);this.selection=new Set(copied.map(o=>o.id));this.tool='lasso';this.changed(before);this.repaint();this.drawSidebar();this.drawToolbar();}
@@ -1769,7 +1769,7 @@ export class PenbookView extends TextFileView {
   private async movePage(){const v=await form(this.app,'移动页面',[{key:'position',name:`目标页码（1–${this.book.pages.length}）`,value:String(this.index+1),type:'number'}]);if(!v)return;const to=Math.max(0,Math.min(this.book.pages.length-1,Number(v.position)-1));if(!Number.isInteger(to))return;const before=this.snapshot();const[p]=this.book.pages.splice(this.index,1);this.book.pages.splice(to,0,p);this.index=to;this.changed(before);this.refreshPagesPreserveScroll();}
   private async clearPage(){if(this.page.locked||!await confirmAction(this.app,this.infinite?'清空画布（可撤销）':'清空当前页（可撤销）',this.infinite?'移除画布上的所有未锁定笔迹和对象？':'移除此页的所有未锁定笔迹和对象？','清空'))return;const before=this.snapshot();this.page.items=this.page.items.filter(o=>o.locked);clearDanglingBindings(this.page.items);this.selection.clear();this.changed(before);this.repaint();this.drawSidebar();}
   private async deletePage(){if(!await confirmAction(this.app,'删除当前页（可撤销）','确认删除此页及其笔迹？','删除'))return;const before=this.snapshot();this.book.pages.splice(this.index,1);if(!this.book.pages.length)this.book.pages.push(newPage(this.plugin.settings.paper));this.index=Math.min(this.index,this.book.pages.length-1);this.selection.clear();this.changed(before);this.refreshPagesPreserveScroll();}
-  async copyLink(){if(!this.file)return;if(this.infinite){const link=`obsidian://penbook?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(this.file.path)}`;await navigator.clipboard.writeText(`[${this.book.title}](${link})`);new Notice('笔记本链接已复制');return;}const link=`obsidian://penbook?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(this.file.path)}&page=${this.page.id}`;await navigator.clipboard.writeText(`[${this.book.title} · ${this.page.title||'第 '+(this.index+1)+' 页'}](${link})`);new Notice('页面链接已复制');}
+  async copyLink(){if(!this.file)return;if(this.infinite){const link=`obsidian://inkflow?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(this.file.path)}`;await navigator.clipboard.writeText(`[${this.book.title}](${link})`);new Notice('笔记本链接已复制');return;}const link=`obsidian://inkflow?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(this.file.path)}&page=${this.page.id}`;await navigator.clipboard.writeText(`[${this.book.title} · ${this.page.title||'第 '+(this.index+1)+' 页'}](${link})`);new Notice('页面链接已复制');}
   async copyEmbedLink(targetId?:string){
     if(!this.file)return;
     let id=targetId;
@@ -1787,9 +1787,9 @@ export class PenbookView extends TextFileView {
     new Notice(`嵌入链接已复制：${embed}`);
   }
   private async transferObjects(){const selected=this.page.items.filter(o=>this.selection.has(o.id));if(!selected.length)return;const options:Record<string,string>={};this.book.pages.forEach((p,i)=>{if(i!==this.index)options[p.id]=`${i+1}. ${p.title||'未命名页面'}`;});if(!Object.keys(options).length){new Notice('请先添加另一页');return;}const v=await form(this.app,'选区转移',[{key:'page',name:'目标页面',value:Object.keys(options)[0],options},{key:'mode',name:'操作',value:'copy',options:{copy:'复制',move:'移动'}}]);if(!v)return;const before=this.snapshot(),target=this.book.pages.find(p=>p.id===v.page)!;const copies=clone(selected);copies.forEach(o=>o.id=uid());target.items.push(...copies);if(v.mode==='move'){this.page.items=this.page.items.filter(o=>!this.selection.has(o.id)||o.locked);clearDanglingBindings(this.page.items);}this.selection.clear();this.changed(before);this.repaint();this.drawSidebar();}
-  private pageUrl(path:string,id:string){return `obsidian://penbook?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(path)}&page=${id}`;}
-  private async transferPage(move:boolean){const book=this.book,page=this.page,sourcePath=this.file?.path??'',destination=await pickFile(this.app,f=>f.extension==='penbook'&&f.path!==sourcePath,'选择目标笔记本');if(!destination||this.book!==book||!book.pages.includes(page))return;
-    for(const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)){const view=leaf.view;if(view instanceof PenbookView&&view.file?.path===destination.path)await view.flushPending();}
+  private pageUrl(path:string,id:string){return `obsidian://inkflow?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(path)}&page=${id}`;}
+  private async transferPage(move:boolean){const book=this.book,page=this.page,sourcePath=this.file?.path??'',destination=await pickFile(this.app,f=>isNotebookExtension(f.extension)&&f.path!==sourcePath,'选择目标笔记本');if(!destination||this.book!==book||!book.pages.includes(page))return;
+    for(const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)){const view=leaf.view;if(view instanceof InkFlowView&&view.file?.path===destination.path)await view.flushPending();}
     if(this.closed||this.book!==book||!book.pages.includes(page))return;
     let copiedId='';
     await this.app.vault.process(destination,data=>{const target=parseBook(data),[copied]=copyPages([page],book,target,id=>this.pageUrl(sourcePath,id));copiedId=copied.id;target.pages.push(copied);target.modified=new Date().toISOString();return JSON.stringify(target);});
@@ -1803,10 +1803,10 @@ export class PenbookView extends TextFileView {
       add('导入 PDF 为独立分页笔记本',()=>this.plugin.fromPdf());
       this.showMenu(menu);return;
     }
-    add('导入 PDF 为 Penbook',()=>this.plugin.fromPdf());
+    add('导入 PDF 为独立笔记本',()=>this.plugin.fromPdf());
     add('库中的 PDF 或图片',async()=>{const f=await pickFile(this.app,f=>['pdf','png','jpg','jpeg','webp','gif'].includes(f.extension),'选择 PDF 或图片');if(f)await this.importVaultFile(f);});
     add('设备上的 PDF 或图片',async()=>{const f=await localFile('.pdf,image/png,image/jpeg,image/webp,image/gif');if(f)await this.importFile(f);});
-    add('从另一个 Penbook 合并页面',()=>this.mergeNotebook());add('从模板文件添加页面',()=>this.loadTemplate());add('图片作为纸张背景',()=>this.importImageBackground());
+    add('从另一个笔记本合并页面',()=>this.mergeNotebook());add('从模板文件添加页面',()=>this.loadTemplate());add('图片作为纸张背景',()=>this.importImageBackground());
     this.showMenu(menu);
   }
   async importVaultFile(file:TFile,replaceEmpty=false){
@@ -1916,17 +1916,17 @@ export class PenbookView extends TextFileView {
     }catch(error){delete book.resources[key];for(const k of addedKeys)delete book.resources[k];throw error;}
   }
   private async importImageBackground(){const f=await localFile('image/png,image/jpeg,image/webp');if(!f)return;const bytes=new Uint8Array(await f.arrayBuffer()),key=uid(),before=this.snapshot();this.book.resources[key]={type:'image',name:f.name,mime:f.type,data:encode(bytes)};await this.renderer.image(key,this.book);this.page.background={resource:key};this.changed(before);this.refreshPagesPreserveScroll();}
-  private async mergeNotebook(){const target=this.book,file=await pickFile(this.app,f=>f.extension==='penbook'&&f.path!==this.file?.path,'选择要合并的笔记本');if(!file)return;const book=parseBook(await this.app.vault.read(file));if(this.book!==target)return;const before=this.snapshot(),pages=copyPages(book.pages,book,target,id=>this.pageUrl(file.path,id));target.pages.splice(this.index+1,0,...pages);if(this.layout!=='continuous')this.index++;this.changed(before);this.refreshPagesPreserveScroll();}
-  private async saveTemplate(){const v=await form(this.app,'保存纸张模板',[{key:'name',name:'模板名称',value:this.page.title||'自定义模板'}]);if(!v)return;const book=newBook(v.name);book.pages=[clone(this.page)];book.resources=clone(this.book.resources);const folder=await this.plugin.folder(`${this.plugin.settings.folder}/模板`),name=v.name.replace(/[\\/:*?"<>|]/g,'-'),path=await this.plugin.unique(`${folder}/${name}.penbook`);await this.app.vault.create(path,JSON.stringify(book));new Notice(`模板已保存：${path}`);}
-  private async loadTemplate(){const target=this.book,file=await pickFile(this.app,f=>f.extension==='penbook','选择模板笔记本（将插入第一页）');if(!file)return;const book=parseBook(await this.app.vault.read(file));if(this.book!==target)return;const before=this.snapshot(),[p]=copyPages([book.pages[0]],book,target,id=>this.pageUrl(file.path,id));target.pages.splice(this.index+1,0,p);if(this.layout!=='continuous')this.index++;this.changed(before);this.refreshPagesPreserveScroll();}
+  private async mergeNotebook(){const target=this.book,file=await pickFile(this.app,f=>isNotebookExtension(f.extension)&&f.path!==this.file?.path,'选择要合并的笔记本');if(!file)return;const book=parseBook(await this.app.vault.read(file));if(this.book!==target)return;const before=this.snapshot(),pages=copyPages(book.pages,book,target,id=>this.pageUrl(file.path,id));target.pages.splice(this.index+1,0,...pages);if(this.layout!=='continuous')this.index++;this.changed(before);this.refreshPagesPreserveScroll();}
+  private async saveTemplate(){const v=await form(this.app,'保存纸张模板',[{key:'name',name:'模板名称',value:this.page.title||'自定义模板'}]);if(!v)return;const book=newBook(v.name);book.pages=[clone(this.page)];book.resources=clone(this.book.resources);const folder=await this.plugin.folder(`${this.plugin.settings.folder}/模板`),name=v.name.replace(/[\\/:*?"<>|]/g,'-'),path=await this.plugin.unique(`${folder}/${name}.${NOTEBOOK_EXT}`);await this.app.vault.create(path,JSON.stringify(book));new Notice(`模板已保存：${path}`);}
+  private async loadTemplate(){const target=this.book,file=await pickFile(this.app,f=>isNotebookExtension(f.extension),'选择模板笔记本（将插入第一页）');if(!file)return;const book=parseBook(await this.app.vault.read(file));if(this.book!==target)return;const before=this.snapshot(),[p]=copyPages([book.pages[0]],book,target,id=>this.pageUrl(file.path,id));target.pages.splice(this.index+1,0,p);if(this.layout!=='continuous')this.index++;this.changed(before);this.refreshPagesPreserveScroll();}
   private async insertMarkdown(){const f=await pickFile(this.app,f=>f.extension==='md','选择文本笔记');if(!f)return;const text=await this.app.vault.read(f),before=this.snapshot(),w=this.infinite?560:this.page.width-100,h=this.infinite?420:Math.min(this.page.height-100,500),x=this.infinite?this.camera.x-w/2:50,y=this.infinite?this.camera.y-h/2:50;this.page.items.push({...item('text',x,y,w,h,this.color),text,fontSize:18});this.changed(before);this.repaint();this.drawSidebar();}
   private exportMenu(){const menu=new Menu();const add=(title:string,fn:()=>void|Promise<void>)=>menu.addItem(i=>i.setTitle(title).setIcon(`pb-${actionIcon(title)}`).onClick(()=>void this.run(fn)));
     if(this.infinite){
-      add('导出 PDF…',()=>this.exportDialog());add('导出 PNG…',()=>this.exportPng());add('导出 SVG（笔迹为矢量）',()=>this.exportSvg());add('Markdown 内容与书签索引',()=>this.exportIndex());add('复制嵌入链接（![[...]]）',()=>this.copyEmbedLink());add('笔记本原始文件副本',async()=>{await this.flush();await this.plugin.writeBinary(`${this.book.title}.penbook`,new TextEncoder().encode(this.getViewData()));});add('导出预览图供 Markdown 嵌入',()=>this.preview());this.showMenu(menu);return;
+      add('导出 PDF…',()=>this.exportDialog());add('导出 PNG…',()=>this.exportPng());add('导出 SVG（笔迹为矢量）',()=>this.exportSvg());add('Markdown 内容与书签索引',()=>this.exportIndex());add('复制嵌入链接（![[...]]）',()=>this.copyEmbedLink());add('笔记本原始文件副本',async()=>{await this.flush();await this.plugin.writeBinary(`${this.book.title}.${NOTEBOOK_EXT}`,new TextEncoder().encode(this.getViewData()));});add('导出预览图供 Markdown 嵌入',()=>this.preview());this.showMenu(menu);return;
     }
     add('导出 PDF…',()=>this.exportDialog());
     if(this.isPdfSidecarMode&&this.file?.extension==='pdf')add('写回覆盖原 PDF…',()=>this.writeBackToSourcePdf());
-    add('当前页 PNG',()=>this.exportPng());add('当前页 SVG（笔迹为矢量）',()=>this.exportSvg());add('Markdown 页面索引',()=>this.exportIndex());add('复制嵌入链接（![[...]]）',()=>this.copyEmbedLink());add('笔记本原始文件副本',async()=>{await this.flush();await this.plugin.writeBinary(`${this.book.title}.penbook`,new TextEncoder().encode(this.getViewData()));});add('导出当前页预览供 Markdown 嵌入',()=>this.preview());this.showMenu(menu);
+    add('当前页 PNG',()=>this.exportPng());add('当前页 SVG（笔迹为矢量）',()=>this.exportSvg());add('Markdown 页面索引',()=>this.exportIndex());add('复制嵌入链接（![[...]]）',()=>this.copyEmbedLink());add('笔记本原始文件副本',async()=>{await this.flush();await this.plugin.writeBinary(`${this.book.title}.${NOTEBOOK_EXT}`,new TextEncoder().encode(this.getViewData()));});add('导出当前页预览供 Markdown 嵌入',()=>this.preview());this.showMenu(menu);
   }
   async exportDialog(){
     if(this.infinite){
@@ -1971,11 +1971,11 @@ export class PenbookView extends TextFileView {
     let text:string;
     if(this.infinite){
       const vault=encodeURIComponent(this.app.vault.getName()),file=encodeURIComponent(this.file?.path??'');
-      const bmLines=(this.book.bookmarks??[]).map(bm=>`- [${bm.title}](obsidian://penbook?vault=${vault}&file=${file}&bookmark=${encodeURIComponent(bm.id)}) (${Math.round(bm.x)}, ${Math.round(bm.y)} · ${Math.round(bm.zoom*100)}%)`);
+      const bmLines=(this.book.bookmarks??[]).map(bm=>`- [${bm.title}](obsidian://inkflow?vault=${vault}&file=${file}&bookmark=${encodeURIComponent(bm.id)}) (${Math.round(bm.x)}, ${Math.round(bm.y)} · ${Math.round(bm.zoom*100)}%)`);
       const contentLines=this.page.items.filter(o=>['text','sticky','link','table'].includes(o.kind)).map(o=>o.kind==='table'?(o.cells??[]).map(r=>r.join(' | ')).join('\n'):o.kind==='link'?`[${o.text??''}](${o.target??''})`:(o.text??'')).filter(Boolean);
       text=[`# ${title}`,'',`笔记本：[[${this.file?.path}]]`,'',...(bmLines.length?['## 视角书签','', ...bmLines,'']:[]),'## 画布内容','', ...contentLines,this.page.pdfText,''].join('\n');
     }else{
-      text=[`# ${title}`,'',`笔记本：[[${this.file?.path}]]`,'',...this.book.pages.flatMap((p,i)=>[`## ${i+1}. ${p.title||'未命名页面'}`,'',`[打开此页](obsidian://penbook?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(this.file?.path??'')}&page=${p.id})`,p.tags.length?'标签：'+p.tags.map(t=>'#'+t.replace(/\s/g,'-')).join(' '):'',...p.items.filter(o=>o.text).map(o=>o.text!),p.pdfText,''])].join('\n');
+      text=[`# ${title}`,'',`笔记本：[[${this.file?.path}]]`,'',...this.book.pages.flatMap((p,i)=>[`## ${i+1}. ${p.title||'未命名页面'}`,'',`[打开此页](obsidian://inkflow?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(this.file?.path??'')}&page=${p.id})`,p.tags.length?'标签：'+p.tags.map(t=>'#'+t.replace(/\s/g,'-')).join(' '):'',...p.items.filter(o=>o.text).map(o=>o.text!),p.pdfText,''])].join('\n');
     }
     const folder=await this.plugin.folder(this.plugin.settings.folder),path=await this.plugin.unique(`${folder}/${this.safeName()}-索引.md`),file=await this.app.vault.create(path,text);await this.app.workspace.getLeaf('tab').openFile(file);new Notice('页面索引已保存');
   }
@@ -1986,7 +1986,7 @@ export class PenbookView extends TextFileView {
     try{
       const path=normalizePath(`${this.file.parent?.path??''}/${this.file.basename}.preview.png`),data=decode(c.toDataURL().split(',')[1]);
       const f=this.app.vault.getAbstractFileByPath(path);if(f instanceof TFile)await this.app.vault.modifyBinary(f,new Uint8Array(data).buffer);else await this.app.vault.createBinary(path,new Uint8Array(data).buffer);
-      new Notice('预览已保存。可使用 penbook 代码块嵌入笔记本。');
+      new Notice('预览已保存。可使用 inkflow 代码块或 ![[...]] 嵌入笔记本。');
     }finally{c.width=c.height=1;}
   }
   protected async writeBackToSourcePdf(){
@@ -2031,11 +2031,11 @@ export class PenbookView extends TextFileView {
   }
 }
 
-export class PdfPenbookView extends PenbookView {
+export class PdfInkFlowView extends InkFlowView {
   protected override isPdfSidecarMode=true;
   private nativeSwitchAction?:HTMLElement;
   override getViewType(){return PDF_VIEW_TYPE;}
-  override getDisplayText(){return this.file?`${this.file.basename}（批注）`:'Penbook PDF';}
+  override getDisplayText(){return this.file?`${this.file.basename}（批注）`:'InkFlow PDF';}
   override canAcceptExtension(extension:string){return extension==='pdf';}
   override async onOpen(){
     await super.onOpen();
@@ -2093,3 +2093,5 @@ export class PdfPenbookView extends PenbookView {
     }
   }
 }
+
+export { InkFlowView as PenbookView, PdfInkFlowView as PdfPenbookView };

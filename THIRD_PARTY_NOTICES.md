@@ -1,6 +1,8 @@
 # Third-party notices
 
-Penbook uses the following open-source packages. Their license texts are included in `licenses/` in the built plugin where the package provides a separate license file. The Clipper JavaScript source is retained as `licenses/clipper-lib.js` with its copyright and Boost Software License notice.
+InkFlow is an independent project originally derived from [wangcccccct/penbook](https://github.com/wangcccccct/penbook) under the MIT License (`Copyright (c) 2026 Penbook contributors`).
+
+InkFlow uses the following open-source packages. Their license texts are included in `licenses/` in the built plugin where the package provides a separate license file. The Clipper JavaScript source is retained as `licenses/clipper-lib.js` with its copyright and Boost Software License notice.
 
 | Package | Version | License |
 | --- | --- | --- |
@@ -17,4 +19,4 @@ Penbook uses the following open-source packages. Their license texts are include
 | `robust-predicates` | 3.0.3 | Unlicense |
 | `splaytree` | 3.2.3 | MIT |
 
-The complete package metadata and dependency versions are recorded in `package-lock.json`. These third-party components remain under their respective licenses; the MIT license for Penbook does not replace or alter them.
+The complete package metadata and dependency versions are recorded in `package-lock.json`. These third-party components remain under their respective licenses; the MIT license for InkFlow does not replace or alter them.

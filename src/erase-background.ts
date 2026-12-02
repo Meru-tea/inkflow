@@ -1,4 +1,4 @@
-import source from 'penbook:erase-worker';
+import source from 'inkflow:erase-worker';
 import type { EraseJob, EraseResult } from './erase-worker';
 
 /** Geometry never runs on Obsidian's UI thread, including release-time splitting. */

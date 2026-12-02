@@ -1,9 +1,9 @@
 {
-  "id": "penbook",
-  "name": "Penbook Notes",
-  "version": "0.5.4",
+  "id": "inkflow",
+  "name": "InkFlow",
+  "version": "0.6.0",
   "minAppVersion": "1.6.0",
-  "description": "本地手写笔记本、S Pen 压感书写、PDF 批注、页面管理与导入导出.",
-  "author": "Penbook",
+  "description": "本地手写笔记本、无界画布、S Pen 压感书写、PDF 直接批注与跨页对象编辑。",
+  "author": "Meru-tea",
   "isDesktopOnly": false
 }
