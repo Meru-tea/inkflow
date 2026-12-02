@@ -16,6 +16,7 @@ const bundle = await build({
       import { alignItems, computeMoveSnap, filterSelectionByKind, flipItems, itemsInRect } from './src/selection-tools';
       import { CONNECTABLE_SHAPES, adjustSnappedShape, clearDanglingBindings, computeConnectorPoints, findNearestAnchor, findScribbleTargets, getShapeAnchors, isScribbleGesture, updateBoundConnectors } from './src/shape-connectors';
       import { PdfSearchController, drawSearchHighlights } from './src/pdf-search';
+      import { buildStrokeOutline } from './src/stroke-engine';
       const DEFAULT_PEN_FAVORITES = [], MAX_PEN_FAVORITES = 6;
       const normalizePenFavorites = x => x ?? [], renderPenFavoritesDock = () => {}, upsertPenFavorite = (a, b) => [...(a ?? []), b];
       const formatEmbedLink = (p, id) => '![[' + p + (id ? '#' + id : '') + ']]';
@@ -34,7 +35,7 @@ const bundle = await build({
       const form = async () => null;
       const normalizePath = p => p.replace(/^\\/+/, '').replace(/\\/+/g, '/');
       ${viewSource}
-      export { newBook, newPage, parseBook, item, clone, uid, notices };
+      export { newBook, newPage, parseBook, item, clone, uid, notices, buildStrokeOutline };
     `,
     loader: 'ts',
     resolveDir: process.cwd(),
@@ -48,7 +49,7 @@ const bundle = await build({
 const mod = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const {
   PenbookView, VIEW_TYPE, mapPointerPressure, infiniteEraserClipRegion, isIncipientTouchGesture,
-  computeZoomScrollDelta, newBook, item, clone, notices,
+  computePageRenderScale, computeZoomScrollDelta, newBook, item, clone, notices, buildStrokeOutline,
 } = mod;
 
 const approx = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `expected ${a} ≈ ${b}`);
@@ -639,6 +640,95 @@ function setupTimerMocks() {
   assert.equal(tvDrawPages, 1);
   assert.equal(tv.stage.scrollLeft, expectedLeft);
   assert.equal(tv.stage.scrollTop, expectedTop);
+}
+
+// 8. High-resolution render quality scaling & idle UI canvas release
+{
+  const a4W = 794, a4H = 1123;
+  // Standard preserves legacy cap <= 2 and pixel budget <= 4M
+  approx(computePageRenderScale(a4W, a4H, 1.0, 1.0, 'standard'), 1.0);
+  approx(computePageRenderScale(a4W, a4H, 2.5, 2.0, 'standard'), 2.0);
+  // High (default) supersamples 1x displays and lifts cap to 3x (<= 10M px)
+  assert.ok(computePageRenderScale(a4W, a4H, 0.8, 1.0, 'high') >= 1.49);
+  approx(computePageRenderScale(a4W, a4H, 1.2, 2.625, 'high'), 3.0);
+  assert.ok(a4W * a4H * Math.pow(computePageRenderScale(a4W, a4H, 4.0, 3.0, 'high'), 2) <= 10_000_001);
+  // Ultra reaches 4x on A4 (<= 16M px)
+  approx(computePageRenderScale(a4W, a4H, 1.5, 2.625, 'ultra'), 4.0);
+  assert.ok(a4W * a4H * Math.pow(computePageRenderScale(a4W, a4H, 4.0, 3.0, 'ultra'), 2) <= 16_000_001);
+  // Safety clamp for extreme dimensions
+  assert.ok(computePageRenderScale(9000, 100, 4.0, 3.0, 'ultra') * 9000 <= 16384.01);
+
+  // Idle paged surface shrinks ui canvas to 1x1 when no active overlay/cursor/preview
+  const { v, surface } = createMockView({ infinite: false, tool: 'pen' });
+  delete v.paintUI;
+  v.uiTheme = { root: v.root, accent: '#7f6df2', background: '#ffffff', muted: '#888888' };
+  surface.visible = true;
+  surface.ink.width = 1600;
+  surface.ink.height = 2200;
+  surface.ui.width = 1600;
+  surface.ui.height = 2200;
+  surface.ui.parentElement = surface.sheet;
+  v.hover = undefined;
+  v.selection = new Set();
+  v.paintUI(surface);
+  assert.equal(surface.ui.width, 1);
+  assert.equal(surface.ui.height, 1);
+}
+
+// 9. Intuitive real-time curved stroke engine (no start-straightening or rubber-band tail)
+{
+  // Single touchdown point immediately produces a closed dot polygon centered on the contact point
+  const dot = buildStrokeOutline([[50, 60, 0.5]], { size: 6, thinning: 0.5 });
+  assert.ok(dot.length >= 12);
+  const cx = dot.reduce((s, p) => s + p[0], 0) / dot.length;
+  const cy = dot.reduce((s, p) => s + p[1], 0) / dot.length;
+  approx(cx, 50, 0.5);
+  approx(cy, 60, 0.5);
+
+  // Short curved opening (path length < pen width) must still bend around the middle control point
+  const shortCurve = buildStrokeOutline([[0, 0, 0.5], [4, 0, 0.5], [4, 4, 0.5]], { size: 12, thinning: 0 });
+  assert.ok(shortCurve.length > 20);
+  // Check vertices reach both exact start cap (x <= -5.5) and exact end cap (y >= 9.5)
+  assert.ok(Math.min(...shortCurve.map(p => p[0])) <= -5.5);
+  assert.ok(Math.max(...shortCurve.map(p => p[1])) >= 9.5);
+
+  // Zero rubber-band lag even with stability = 100: outline must always reach the latest raw pen tip
+  const pts = [
+    [0, 0, 0.5],
+    [20, 2, 0.55],
+    [40, 12, 0.6],
+    [55, 35, 0.65],
+    [50, 70, 0.7],
+  ];
+  const stabilized = buildStrokeOutline(pts, { size: 4, thinning: 0.5, stability: 100 });
+  assert.ok(stabilized.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y)));
+  const minDistToTip = Math.min(...stabilized.map(([x, y]) => Math.hypot(x - 50, y - 70)));
+  assert.ok(minDistToTip <= 3.2, `expected outline to reach pen tip, got minDist=${minDistToTip}`);
+
+  // 180-degree hairpin reversal produces bounded finite vertices with no miter spike
+  const hairpin = buildStrokeOutline([[0, 0, 0.5], [40, 0, 0.5], [0, 0.5, 0.5]], { size: 8, thinning: 0 });
+  assert.ok(hairpin.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y)));
+  assert.ok(Math.max(...hairpin.map(p => p[0])) <= 45, 'hairpin turn must not produce miter spike');
+
+  // pointerDown with pen tool immediately draws initial preview on ui canvas
+  const { v, surface } = createMockView({ infinite: false, tool: 'pen' });
+  delete v.paintUI;
+  v.uiTheme = { root: v.root, accent: '#7f6df2', background: '#ffffff', muted: '#888888' };
+  surface.visible = true;
+  surface.ink.width = 1200;
+  surface.ink.height = 1600;
+  surface.ui.parentElement = surface.sheet;
+  surface.ui.getContext = () => ({
+    setTransform() {}, clearRect() {}, translate() {}, scale() {},
+    save() {}, restore() {}, beginPath() {}, arc() {}, stroke() {}, fill() {},
+    moveTo() {}, lineTo() {}, closePath() {}, setLineDash() {},
+  });
+  let previewDrawn = false;
+  v.renderer = { ...v.renderer, draw: (_ctx, o) => { if (o?.kind === 'stroke') previewDrawn = true; } };
+  v.pointerDown({ pointerId: 99, pointerType: 'pen', button: 0, buttons: 1, clientX: 100, clientY: 120, pressure: 0.6, preventDefault() {} }, surface);
+  assert.equal(previewDrawn, true);
+  assert.equal(surface.ui.width, 1200);
+  assert.equal(surface.ui.height, 1600);
 }
 
 console.log(JSON.stringify({ viewStabilityPassed: true }));

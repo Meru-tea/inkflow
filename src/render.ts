@@ -3,6 +3,7 @@ import { Item, Page, Notebook, resourceUrl, nativeTextStyle } from './model';
 import { erasureClipPath } from './erase';
 import { BudgetCache } from './resources';
 import { tableSize, wrapText } from './table';
+import { buildStrokeOutline } from './stroke-engine';
 
 export class Renderer {
   private outlines=new BudgetCache<Item,{points:Item['points'];key:string;outline:number[][]}>(24*1024*1024);
@@ -17,8 +18,15 @@ export class Renderer {
   strokeOutline(o:Item){
     if(o.frozenInk)return o.frozenInk[0];
     const cached=this.outlines.get(o),key=this.outlineKey(o);if(cached&&cached.points===o.points&&cached.key===key)return cached.outline;
-    const profile=o.ink,squeeze=1-(profile?.flatness??0)/160,points=(o.points??[]).map(p=>[p[0],p[1]/squeeze,p[2]]);
-    const outline=getStroke(points,{size:o.width??3,thinning:o.pen==='ballpoint'||o.pen==='highlighter'?0:(profile?.sensitivity??50)/100,smoothing:.45+(profile?.stability??0)/200,streamline:profile?.reduceLatency===false?.4:(profile?.stability??0)/125,simulatePressure:false,last:true,start:{taper:0,cap:true},end:{taper:0,cap:true}}).map(p=>[p[0],p[1]*squeeze]);this.cacheOutline(o,outline);return outline;
+    const profile=o.ink;
+    const stability=profile?.reduceLatency===false?Math.max(profile?.stability??0,25):(profile?.stability??0);
+    const outline=buildStrokeOutline(o.points??[],{
+      size:o.width??3,
+      thinning:o.pen==='ballpoint'||o.pen==='highlighter'?0:(profile?.sensitivity??50)/100,
+      flatness:profile?.flatness??0,
+      stability,
+    });
+    this.cacheOutline(o,outline);return outline;
   }
   images = new Map<string, Promise<HTMLImageElement>>();
   loadedImages = new BudgetCache<string, HTMLImageElement>(64*1024*1024);
@@ -84,7 +92,7 @@ export class Renderer {
       const profile=o.ink,style=o.strokeStyle??profile?.style??'solid';
       const lineMarkup=!o.frozenInk&&['Underline','StrikeOut','Squiggly'].includes(o.pdfMarkup?.subtype??'');
       if(o.eraseMasks?.length||o.frozenInk&&style!=='solid'){const cached=this.clip(o);if(cached.inkPath)ctx.clip(cached.inkPath,'evenodd');ctx.clip(cached.path,'evenodd');}
-      if(lineMarkup||style!=='solid'){if(lineMarkup)ctx.lineWidth=o.width??1.5;if(style!=='solid')ctx.setLineDash(style==='dashed'?[ctx.lineWidth*4,ctx.lineWidth*2]:[.1,ctx.lineWidth*2]);const points=o.points??[];if(points.length){ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);for(const p of points.slice(1))ctx.lineTo(p[0],p[1]);ctx.stroke();}ctx.restore();return;}
+      if(lineMarkup||style!=='solid'){if(lineMarkup)ctx.lineWidth=o.width??1.5;if(style!=='solid')ctx.setLineDash(style==='dashed'?[ctx.lineWidth*4,ctx.lineWidth*2]:[.1,ctx.lineWidth*2]);const points=o.points??[];if(points.length){ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);if(points.length===2||lineMarkup){for(const p of points.slice(1))ctx.lineTo(p[0],p[1]);}else if(points.length>2){for(let i=1;i<points.length-1;i++){const mx=(points[i][0]+points[i+1][0])/2,my=(points[i][1]+points[i+1][1])/2;ctx.quadraticCurveTo(points[i][0],points[i][1],mx,my);}const last=points[points.length-1];ctx.lineTo(last[0],last[1]);}ctx.stroke();}ctx.restore();return;}
       if(o.frozenInk){const cached=this.clip(o);ctx.fill(cached.inkPath??cached.path,'evenodd');ctx.restore();return;}
       const pts = this.strokeOutline(o);
       if (pts.length) { ctx.beginPath(); ctx.moveTo(pts[0][0],pts[0][1]); for (let i=1;i<pts.length;i++) ctx.lineTo(pts[i][0],pts[i][1]); ctx.closePath(); ctx.fill(); }

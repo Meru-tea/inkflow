@@ -23,6 +23,7 @@ export class PDFs {
   private disposing=new Set<Promise<unknown>>();
   private idleTimer?:ReturnType<typeof setTimeout>;
   constructor(private asset: (path: string) => string) {}
+  setBackgroundCacheBudget(bytes: number) { this.backgrounds.setBudget(bytes); }
   async clear() {
     if(this.idleTimer!==undefined)clearTimeout(this.idleTimer);this.idleTimer=undefined;this.leases.clear();this.sizes.clear();
     this.generation++;for(const task of this.renders)task.cancel();this.renders.clear();this.backgrounds.clear();

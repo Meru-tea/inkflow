@@ -2,7 +2,8 @@
 export class BudgetCache<K,V>{
   private entries=new Map<K,{value:V;weight:number}>();
   private used=0;
-  constructor(readonly budget:number,private dispose?:(value:V)=>void){}
+  constructor(public budget:number,private dispose?:(value:V)=>void){}
+  setBudget(next:number){this.budget=Math.max(0,next);while(this.used>this.budget&&this.entries.size){const oldest=this.entries.keys().next().value!;this.delete(oldest);}}
   get size(){return this.entries.size;}
   get weight(){return this.used;}
   get(key:K){const entry=this.entries.get(key);if(!entry)return;this.entries.delete(key);this.entries.set(key,entry);return entry.value;}
