@@ -8,7 +8,7 @@ export function selectionClipboard(items:Item[],book:Notebook):SelectionClipboar
 export function pasteItems(clipboard:SelectionClipboard,book:Notebook,offset=20):Item[] {
   const groups=new Map<string,string>(),resources=new Map<string,string>();
   for(const [key,resource]of Object.entries(clipboard.resources)){
-    const existing=Object.entries(book.resources).find(([,r])=>r===resource||r.type===resource.type&&r.data===resource.data);
+    const existing=Object.entries(book.resources).find(([,r])=>r===resource||(r.type===resource.type&&(resource.vaultPath?r.vaultPath===resource.vaultPath:Boolean(resource.data)&&r.data===resource.data)));
     const target=existing?.[0]??uid();resources.set(key,target);if(!existing)book.resources[target]=resource;
   }
   return clone(clipboard.items).map(o=>{

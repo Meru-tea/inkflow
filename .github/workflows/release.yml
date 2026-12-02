@@ -1,12 +1,15 @@
 name: Build and Upload Release Assets
 
 on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+*'
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: '已有 Release 的 Tag（例如 0.3.3）'
+        description: '已有 Release 的 Tag（例如 0.5.4）'
         required: true
         type: string
 
@@ -22,6 +25,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
           else
             echo "tag=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
           fi
@@ -57,15 +62,25 @@ jobs:
             fi
           done
 
-          if [ -d "release/penbook" ]; then
+          if [ -f "release/penbook.zip" ]; then
+            cp "release/penbook.zip" "dist-assets/penbook.zip"
+          elif [ -d "release/penbook" ]; then
             (cd release && zip -r ../dist-assets/penbook.zip penbook)
+          fi
+
+          if [ -f "release/SHA256SUMS.txt" ]; then
+            cp "release/SHA256SUMS.txt" "dist-assets/SHA256SUMS.txt"
           fi
 
           ls -lh dist-assets
 
-      - name: Upload assets to Release
+      - name: Create Release or Upload assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh release upload "$TAG" dist-assets/* --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-assets/* --clobber
+          else
+            gh release create "$TAG" dist-assets/* --title "$TAG" --generate-notes
+          fi

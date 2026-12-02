@@ -5,7 +5,7 @@ export function copyPages(pages:Page[],source:Notebook,target:Notebook,pageUrl?:
   const resource=(key:string)=>{
     if(resources.has(key))return resources.get(key)!;
     const value=source.resources[key];if(!value)throw new Error('页面资源缺失');
-    const existing=Object.entries(target.resources).find(([,r])=>r===value||r.type===value.type&&r.data===value.data);
+    const existing=Object.entries(target.resources).find(([,r])=>r===value||(r.type===value.type&&(value.vaultPath?r.vaultPath===value.vaultPath:Boolean(value.data)&&r.data===value.data)));
     const id=existing?.[0]??uid();target.resources[id]=value;resources.set(key,id);return id;
   };
   return pages.map(original=>{

@@ -27,7 +27,11 @@ const bundle = await build({
       const UI_ICONS = { check: '', close: '', tune: '', eyedropper: '', bold: '', italic: '', alignLeft: '', alignCenter: '', alignRight: '', lineHeight: '', pin: '', tape: '', dot: '', marquee: '' };
       const ICONS = { rotate: '', lasso: '', guides: '', align: '', flip: '', filter: '', marquee: '' };
       const actionIcon = () => 'settings';
-      const TextFileView = class {};
+      const FileView = class { async onLoadFile() {} async onUnloadFile() {} };
+      const TextFileView = class extends FileView {};
+      const Platform = { isMobile: false };
+      const readPdfSidecar = async () => null;
+      const writePdfSidecar = async () => '';
       const notices = [];
       const Notice = class { constructor(public message = '') { notices.push(message); } };
       const icon = () => {}, pathIcon = () => {}, dropdownIcon = () => {};

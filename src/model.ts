@@ -36,7 +36,7 @@ export interface Page {
   pdfBookmarks?:{title:string;level:number}[];
   pdfAnnotationIds?:string[];
 }
-export interface Resource { type: 'pdf' | 'image'; name: string; mime: string; data: string; size?:number }
+export interface Resource { type: 'pdf' | 'image'; name: string; mime: string; data: string; size?:number; vaultPath?:string }
 export type BookMode = 'paged' | 'infinite';
 export type InfinitePaper = 'blank' | 'dots' | 'grid' | 'ruled';
 export interface Viewport { x: number; y: number; zoom: number; showGuides?: boolean; }

@@ -1,7 +1,7 @@
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pdfWorkerSource from 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 import { PDFDocument, PDFPage, PDFName, PDFRef, PDFDict, degrees } from 'pdf-lib';
-import { Notebook, Page, decode } from './model';
+import { Notebook, Page, Resource, decode } from './model';
 import { Renderer } from './render';
 import { BudgetCache, RenderQueue } from './resources';
 import { addObjectAnnotation, applyPdfCrop, writePdfNavigation } from './pdf-annotations';
@@ -22,8 +22,15 @@ export class PDFs {
   private sizes=new Map<string,number>();
   private disposing=new Set<Promise<unknown>>();
   private idleTimer?:ReturnType<typeof setTimeout>;
-  constructor(private asset: (path: string) => string) {}
+  constructor(private asset: (path: string) => string, private readVaultBinary?: (vaultPath: string) => Promise<Uint8Array>) {}
   setBackgroundCacheBudget(bytes: number) { this.backgrounds.setBudget(bytes); }
+  private async loadResourceBytes(r: Resource): Promise<Uint8Array> {
+    if (r.vaultPath) {
+      if (!this.readVaultBinary) throw new Error(`无法读取外链 PDF：${r.vaultPath}`);
+      return await this.readVaultBinary(r.vaultPath);
+    }
+    return decode(r.data);
+  }
   async clear() {
     if(this.idleTimer!==undefined)clearTimeout(this.idleTimer);this.idleTimer=undefined;this.leases.clear();this.sizes.clear();
     this.generation++;for(const task of this.renders)task.cancel();this.renders.clear();this.backgrounds.clear();
@@ -43,7 +50,9 @@ export class PDFs {
       }
       const worker=this.worker;
       p=(async()=>{
-        return pdfjs.getDocument({worker,data:decode(r.data),cMapUrl:this.asset('cmaps/'),cMapPacked:true,standardFontDataUrl:this.asset('standard_fonts/'),wasmUrl:this.asset('wasm/'),useWorkerFetch:false}).promise;
+        const bytes=await this.loadResourceBytes(r);
+        this.sizes.set(key,r.size??bytes.byteLength);
+        return pdfjs.getDocument({worker,data:bytes,cMapUrl:this.asset('cmaps/'),cMapPacked:true,standardFontDataUrl:this.asset('standard_fonts/'),wasmUrl:this.asset('wasm/'),useWorkerFetch:false}).promise;
       })();
       this.docs.set(key,p);
       this.sizes.set(key,r.size??r.data.length*1.5);
@@ -107,7 +116,7 @@ export class PDFs {
     const native=new Map<Page,PDFPage>(),nativeAnnotations=new NativeAnnotations(out,{...book,pages}),keys=new Set([...pages.filter(p=>mode!=='ink'&&p.background&&book.resources[p.background.resource]?.type==='pdf').map(p=>p.background!.resource),...pages.flatMap(p=>mode==='background'?[]:p.items.flatMap(o=>o.pdfNative?[o.pdfNative.resource]:[]))]);
     for(const key of keys){
       const resource=book.resources[key];
-      const source=await PDFDocument.load(decode(resource.data)),requested=pages.filter(p=>mode!=='ink'&&p.background?.resource===key),indices=[...new Set(requested.map(p=>p.background!.page??0))],copied=await out.copyPages(source,indices);nativeAnnotations.prepare(key,source);
+      const source=await PDFDocument.load(await this.loadResourceBytes(resource)),requested=pages.filter(p=>mode!=='ink'&&p.background?.resource===key),indices=[...new Set(requested.map(p=>p.background!.page??0))],copied=await out.copyPages(source,indices);nativeAnnotations.prepare(key,source);
       for(const page of requested){
         const index=page.background!.page??0,base=copied[indices.indexOf(index)],node=base.node.clone(out.context),target=PDFPage.of(node,out.context.register(node),out);target.setRotation(degrees((target.getRotation().angle+(page.backgroundRotation??0))%360));applyPdfCrop(target,page);
         const originals=source.getPage(index).node.Annots()?.asArray()??[],annotations=base.node.Annots()?.asArray()??[],ids=new Set(page.pdfAnnotationIds),keep:PDFRef[]=[],aliases=new Map<string,PDFRef>();

@@ -1,9 +1,10 @@
-import { Plugin, PluginSettingTab, Setting, Notice, TFile, normalizePath, Menu, Modal } from 'obsidian';
+import { Plugin, PluginSettingTab, Setting, Notice, TFile, normalizePath, Menu, Modal, WorkspaceLeaf, FileView } from 'obsidian';
 import { newBook, newPage, Notebook, Paper, Pen, InkProfile, clone, parseBook, normalizeInfinitePaper } from './model';
 import { notebookWizard, PAPER_NAMES, coverPreview, paperPreview } from './templates';
 import { PRESET_COLORS } from './palette';
 import { form, pickFile } from './dialogs';
-import { PenbookView, VIEW_TYPE, RenderQuality } from './view';
+import { PenbookView, PdfPenbookView, VIEW_TYPE, PDF_VIEW_TYPE, RenderQuality } from './view';
+import { migratePdfSidecar } from './pdf-sidecar';
 import { registerIcons } from './icons';
 import { installTooltips } from './tooltips';
 import { SHORTCUTS, shortcutHint } from './shortcuts';
@@ -12,43 +13,63 @@ import { PenFavorite, normalizePenFavorites } from './pen-favorites';
 import { PenbookEmbedManager } from './embed';
 import { LibraryIndex } from './library-index';
 
+export type NormalPen = 'fountain' | 'ballpoint' | 'brush';
+const ALL_PENS: readonly Pen[] = ['ballpoint', 'fountain', 'brush', 'pencil', 'highlighter'];
+const NORMAL_PENS: readonly NormalPen[] = ['fountain', 'ballpoint', 'brush'];
+
 export interface Preferences {
-  folder:string; paper:Paper; penColor:string; penWidth:number; pressure:number; fingerInk:boolean;
+  folder:string; paper:Paper; pen:Pen; normalPen:NormalPen; penColor:string; penWidth:number; pressure:number; fingerInk:boolean;
   leftHanded:boolean; toolbarBottom:boolean; language:'zh'; exportScale:number; eraser:'stroke'|'pixel';
   customColors:string[];presetColors:string[];
   colorHistory:string[]; inkProfiles:Partial<Record<Pen,InkProfile>>; eraserPrecision:'fine'|'standard'; eraserOnly:'all'|'highlighter'|'tape'; eraserAutoPrevious:boolean;
   penEnabled:boolean; scrollDirection:'vertical'|'horizontal'; showResolved:boolean;
   penFavorites?:PenFavorite[]; gridSnap?:boolean; renderQuality?:RenderQuality;
+  openPdfWithPenbook?:boolean; pdfAnnotationFolder?:string;
 }
-export const DEFAULTS:Preferences={folder:'手写笔记',paper:'ruled',penColor:'#000000',penWidth:3,pressure:1,fingerInk:false,leftHanded:false,toolbarBottom:false,language:'zh',exportScale:1.5,eraser:'stroke',customColors:[],presetColors:PRESET_COLORS,colorHistory:[],inkProfiles:{},eraserPrecision:'standard',eraserOnly:'all',eraserAutoPrevious:false,penEnabled:true,scrollDirection:'vertical',showResolved:false,penFavorites:normalizePenFavorites(),gridSnap:false,renderQuality:'high'};
+export const DEFAULTS:Preferences={folder:'手写笔记',paper:'ruled',pen:'fountain',normalPen:'fountain',penColor:'#000000',penWidth:3,pressure:1,fingerInk:false,leftHanded:false,toolbarBottom:false,language:'zh',exportScale:1.5,eraser:'stroke',customColors:[],presetColors:PRESET_COLORS,colorHistory:[],inkProfiles:{},eraserPrecision:'standard',eraserOnly:'all',eraserAutoPrevious:false,penEnabled:true,scrollDirection:'vertical',showResolved:false,penFavorites:normalizePenFavorites(),gridSnap:false,renderQuality:'high',openPdfWithPenbook:false,pdfAnnotationFolder:'.penbook-annotations'};
 
 export default class PenbookPlugin extends Plugin {
   settings:Preferences={...DEFAULTS};
   selectionClipboard:SelectionClipboard|null=null;
   embedManager?:PenbookEmbedManager;
   libraryIndex=new LibraryIndex();
+  private patchedPdfViews=new WeakSet<object>();
+  private bypassNativeOnce=new WeakMap<WorkspaceLeaf,string>();
   async onload(){
     registerIcons();
     this.register(installTooltips());
     this.settings={...DEFAULTS,...await this.loadData()};
     this.settings.presetColors=[...new Set([...this.settings.presetColors,...this.settings.customColors])];this.settings.inkProfiles={...this.settings.inkProfiles};this.settings.colorHistory=[...this.settings.colorHistory];
     this.settings.penFavorites=normalizePenFavorites(this.settings.penFavorites);this.settings.gridSnap=Boolean(this.settings.gridSnap);
+    if(!ALL_PENS.includes(this.settings.pen))this.settings.pen='fountain';
+    if(!NORMAL_PENS.includes(this.settings.normalPen))this.settings.normalPen=NORMAL_PENS.includes(this.settings.pen as NormalPen)?(this.settings.pen as NormalPen):'fountain';
+    this.settings.openPdfWithPenbook=Boolean(this.settings.openPdfWithPenbook);
+    this.settings.pdfAnnotationFolder=normalizePath(this.settings.pdfAnnotationFolder?.trim()||'.penbook-annotations');
     if(!['standard','high','ultra'].includes(this.settings.renderQuality??''))this.settings.renderQuality='high';
     await this.loadLibraryIndex();
     this.registerView(VIEW_TYPE,leaf=>new PenbookView(leaf,this));this.registerExtensions(['penbook'],VIEW_TYPE);
+    this.registerView(PDF_VIEW_TYPE,leaf=>new PdfPenbookView(leaf,this));
     this.addRibbonIcon('pb-pen','新建手写笔记本',()=>void this.createNotebook());
     this.addCommand({id:'new-notebook',name:'新建手写笔记本',callback:()=>void this.createNotebook()});
     this.addCommand({id:'new-infinite-notebook',name:'新建无界笔记',callback:()=>void this.createInfiniteNotebook()});
     this.addCommand({id:'library',name:'笔记本列表',callback:()=>new Library(this).open()});
-    this.addCommand({id:'import-pdf',name:'从 PDF 创建手写笔记本',callback:()=>void this.fromPdf()});
+    this.addCommand({id:'annotate-pdf',name:'用 Penbook 直接批注 PDF',callback:async()=>{const pdf=await pickFile(this.app,f=>f.extension==='pdf','选择库中的 PDF');if(pdf)await this.openPdfInPenbook(pdf);}});
+    this.addCommand({id:'import-pdf',name:'从 PDF 创建独立手写笔记本',callback:()=>void this.fromPdf()});
     for(const [id,label] of SHORTCUTS){
       const hint=shortcutHint(id),name=hint?`${label}（${hint}）`:label;
       this.addCommand({id,name,checkCallback:checking=>{const v=this.app.workspace.getActiveViewOfType(PenbookView),target=document.activeElement?.closest('.prompt')?null:document.activeElement;if(!v||!v.canShortcut(id,target))return false;if(!checking)void v.executeShortcut(id,false,target).catch(error=>{console.error('Penbook',error);new Notice(String(error));});return true;}});
     }
     this.registerEvent(this.app.workspace.on('file-menu',(menu,file)=>{
-      if(file instanceof TFile && file.extension==='pdf')menu.addItem(i=>i.setTitle('用 Penbook 批注 PDF').setIcon('pb-pen').onClick(()=>void this.fromPdf(file)));
+      if(file instanceof TFile && file.extension==='pdf'){
+        menu.addItem(i=>i.setTitle('用 Penbook 批注 PDF').setIcon('pb-pen').onClick(()=>void this.openPdfInPenbook(file)));
+        menu.addItem(i=>i.setTitle('从 PDF 创建独立手写笔记本').setIcon('pb-import').onClick(()=>void this.fromPdf(file)));
+      }
       if(file instanceof TFile && file.extension==='penbook')menu.addItem(i=>i.setTitle('复制笔记本').setIcon('pb-copy').onClick(()=>void this.duplicate(file)));
     }));
+    this.registerEvent(this.app.workspace.on('active-leaf-change',leaf=>this.enhancePdfLeaf(leaf)));
+    this.registerEvent(this.app.workspace.on('file-open',()=>{for(const leaf of this.app.workspace.getLeavesOfType('pdf'))this.enhancePdfLeaf(leaf);}));
+    this.registerEvent(this.app.workspace.on('layout-change',()=>{for(const leaf of this.app.workspace.getLeavesOfType('pdf'))this.enhancePdfLeaf(leaf);}));
+    this.app.workspace.onLayoutReady(()=>{for(const leaf of this.app.workspace.getLeavesOfType('pdf'))this.enhancePdfLeaf(leaf);});
     this.registerObsidianProtocolHandler('penbook',async params=>{
       if(params.vault&&params.vault!==this.app.vault.getName())return;
       const file=this.app.vault.getAbstractFileByPath(normalizePath(params.file??''));if(!(file instanceof TFile)||file.extension!=='penbook')return;
@@ -62,7 +83,7 @@ export default class PenbookPlugin extends Plugin {
     this.embedManager.register(this);
     this.registerEvent(this.app.vault.on('modify',file=>{if(file instanceof TFile&&file.extension==='penbook')this.libraryIndex.invalidate(file.path);}));
     this.registerEvent(this.app.vault.on('delete',file=>{if(file instanceof TFile&&file.extension==='penbook')this.libraryIndex.invalidate(file.path);}));
-    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFile){if(file.extension==='penbook')this.libraryIndex.rename(oldPath,file.path);else if(oldPath.endsWith('.penbook'))this.libraryIndex.invalidate(oldPath);}}));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFile){if(file.extension==='penbook')this.libraryIndex.rename(oldPath,file.path);else if(oldPath.endsWith('.penbook'))this.libraryIndex.invalidate(oldPath);if(file.extension==='pdf')void migratePdfSidecar(this.app,oldPath,file.path,this.settings.pdfAnnotationFolder);}}));
     this.addSettingTab(new PenbookSettings(this));
   }
   onunload(){
@@ -105,6 +126,32 @@ export default class PenbookPlugin extends Plugin {
     return this.createNotebook(draft.title,draft);
   }
   async duplicate(file:TFile){const b=parseBook(await this.app.vault.read(file));b.title+=' 副本';b.created=new Date().toISOString();await this.createNotebook(b.title,b);}
+  async openPdfInPenbook(file:TFile,leaf?:WorkspaceLeaf){
+    const target=leaf??this.app.workspace.getLeaf(false);
+    this.bypassNativeOnce.delete(target);
+    await target.setViewState({type:PDF_VIEW_TYPE,active:true,state:{file:file.path}});
+    this.app.workspace.revealLeaf(target);
+  }
+  async openPdfInNativeView(leaf:WorkspaceLeaf,file:TFile){
+    this.bypassNativeOnce.set(leaf,file.path);
+    await leaf.setViewState({type:'pdf',active:true,state:{file:file.path}});
+    this.app.workspace.revealLeaf(leaf);
+  }
+  private enhancePdfLeaf(leaf:WorkspaceLeaf|null){
+    if(!leaf)return;
+    const view=leaf.view;
+    if(!(view instanceof FileView)||view.getViewType()!=='pdf')return;
+    const file=view.file;
+    if(!file||file.extension!=='pdf')return;
+    if(!this.patchedPdfViews.has(view)){
+      this.patchedPdfViews.add(view);
+      view.addAction('pb-pen','用 Penbook 批注 PDF',()=>{const current=view.file;if(current&&current.extension==='pdf')void this.openPdfInPenbook(current,leaf);});
+    }
+    if(this.settings.openPdfWithPenbook){
+      if(this.bypassNativeOnce.get(leaf)===file.path)return;
+      void this.openPdfInPenbook(file,leaf);
+    }
+  }
   async fromPdf(file?:TFile){const pdf=file??await pickFile(this.app,f=>f.extension==='pdf','选择库中的 PDF');if(!pdf)return;const view=await this.createNotebook(pdf.basename);if(view)await view.importVaultFile(pdf,true);}
 }
 export const PAPERS=PAPER_NAMES;
@@ -142,7 +189,9 @@ class PenbookSettings extends PluginSettingTab {
     new Setting(el).setName('默认墨水颜色').addColorPicker(c=>c.setValue(this.plugin.settings.penColor).onChange(async v=>{this.plugin.settings.penColor=v;await this.plugin.saveSettings();}));
     new Setting(el).setName('默认笔宽').addSlider(s=>s.setLimits(1,20,1).setValue(this.plugin.settings.penWidth).setDynamicTooltip().onChange(async v=>{this.plugin.settings.penWidth=v;await this.plugin.saveSettings();}));
     new Setting(el).setName('压感响应').setDesc('小于 1 时轻触更粗，大于 1 时需要更大压力。').addSlider(s=>s.setLimits(.3,2,.1).setValue(this.plugin.settings.pressure).setDynamicTooltip().onChange(async v=>{this.plugin.settings.pressure=v;await this.plugin.saveSettings();}));
-    new Setting(el).setName('画布清晰度').setDesc('调高可让笔迹与 PDF 细节更锐利；超长 PDF 在平板上若显存吃紧可切回标准。').addDropdown(d=>d.addOptions({standard:'标准（最高 2×，省内存）',high:'高清（最高 3×，推荐）',ultra:'超清（最高 4×，高显存）'}).setValue(this.plugin.settings.renderQuality??'high').onChange(async v=>{this.plugin.settings.renderQuality=v as RenderQuality;await this.plugin.saveSettings();for(const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE))if(leaf.view instanceof PenbookView)leaf.view.refreshRenderQuality();}));
+    new Setting(el).setName('画布清晰度').setDesc('调高可让笔迹与 PDF 细节更锐利；超长 PDF 在平板上若显存吃紧可切回标准。').addDropdown(d=>d.addOptions({standard:'标准（最高 2×，省内存）',high:'高清（最高 3×，推荐）',ultra:'超清（最高 4×，高显存）'}).setValue(this.plugin.settings.renderQuality??'high').onChange(async v=>{this.plugin.settings.renderQuality=v as RenderQuality;await this.plugin.saveSettings();for(const type of[VIEW_TYPE,PDF_VIEW_TYPE])for(const leaf of this.app.workspace.getLeavesOfType(type))if(leaf.view instanceof PenbookView)leaf.view.refreshRenderQuality();}));
+    new Setting(el).setName('默认直接用 Penbook 打开 PDF').setDesc('开启后点击库中的 PDF 文件会直接进入 Penbook 批注模式，顶部按钮可随时切回原生 PDF 阅读器。').addToggle(t=>t.setValue(Boolean(this.plugin.settings.openPdfWithPenbook)).onChange(async v=>{this.plugin.settings.openPdfWithPenbook=v;await this.plugin.saveSettings();}));
+    new Setting(el).setName('PDF 批注笔迹目录').setDesc('存放 PDF 伴生笔迹文件的隐藏目录，默认在文件列表中不可见，且仅保存轻量笔迹不复制原 PDF。').addText(t=>t.setValue(this.plugin.settings.pdfAnnotationFolder||'.penbook-annotations').onChange(async v=>{this.plugin.settings.pdfAnnotationFolder=normalizePath(v.trim()||'.penbook-annotations');await this.plugin.saveSettings();}));
     for(const [key,name,desc] of [['fingerInk','允许手指书写','关闭时手指只负责平移和双指缩放，S Pen 与鼠标负责书写。'],['leftHanded','左手布局','将页面导航放在右侧。'],['toolbarBottom','工具栏放在底部','适合平板横屏书写。']] as const)new Setting(el).setName(name).setDesc(desc).addToggle(t=>t.setValue(this.plugin.settings[key]).onChange(async v=>{this.plugin.settings[key]=v;await this.plugin.saveSettings();}));
     new Setting(el).setName('画布快捷键').setHeading();
     el.createEl('p',{text:'快捷键仅在 Penbook 画布中生效；输入文字时保留原生编辑快捷键。Mod 在 macOS 上为 Cmd，其他平台为 Ctrl。可在 Obsidian 的快捷键设置中搜索 Penbook，为以下命令另绑按键。'});

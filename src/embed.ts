@@ -221,8 +221,14 @@ export class PenbookEmbedManager {
   constructor(plugin?: EmbedPluginHost) {
     if (plugin) {
       this.plugin = plugin;
-      this.pdfs = new PDFs(p => plugin.asset(p));
+      this.pdfs = new PDFs(p => plugin.asset(p), path => this.readVaultBinary(plugin.app, path));
     }
+  }
+  private async readVaultBinary(app: App, vaultPath: string): Promise<Uint8Array> {
+    const file = app.vault.getAbstractFileByPath(normalizePath(vaultPath));
+    if (file instanceof TFile) return new Uint8Array(await app.vault.readBinary(file));
+    if (await app.vault.adapter.exists(vaultPath)) return new Uint8Array(await app.vault.adapter.readBinary(vaultPath));
+    throw new Error(`找不到关联的 PDF 文件：${vaultPath}`);
   }
 
   get hostApp(): App | undefined {
@@ -276,7 +282,7 @@ export class PenbookEmbedManager {
   register(plugin: EmbedPluginHost): void {
     this.disposed = false;
     this.plugin = plugin;
-    if (!this.pdfs) this.pdfs = new PDFs(p => plugin.asset(p));
+    if (!this.pdfs) this.pdfs = new PDFs(p => plugin.asset(p), path => this.readVaultBinary(plugin.app, path));
     if (this.registered) return;
     this.registered = true;
 
@@ -492,7 +498,7 @@ export class PenbookEmbedManager {
   ): Promise<EmbedCacheEntry> {
     if (!this.pdfs) {
       const assetFn = this.plugin?.asset ? (p: string) => this.plugin!.asset(p) : (p: string) => p;
-      this.pdfs = new PDFs(assetFn);
+      this.pdfs = new PDFs(assetFn, path => this.readVaultBinary(app, path));
     }
 
     const raw = await app.vault.read(file);
