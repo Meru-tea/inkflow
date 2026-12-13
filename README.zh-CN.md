@@ -40,7 +40,7 @@ InkFlow 面向 Obsidian 桌面版和 Android 平板打造，通过 Pointer Event
 - 导出文件保存在 `手写笔记/导出/`，Markdown 索引文件保存在笔记本目录。
 - 使用“复制页面链接”或“复制嵌入链接”可在 Markdown / Canvas 中通过 `![[手写笔记/笔记本名称.inkflow#页面或书签UUID]]` 实时渲染嵌入预览（同时兼容旧 `.penbook` 文件、`obsidian://penbook` 链接与 ```` ```penbook ```` 代码块）。
 
-常用快捷键：`P` 切换钢笔，`E` 切换橡皮擦，`L` 切换套索，`H` 切换平移工具；`Ctrl/Cmd+Z` 撤销，`Ctrl/Cmd+Shift+Z` 重做；`Ctrl/Cmd+C/V` 使用内部选区剪贴板；`Delete` 删除选区；`PageUp/PageDown` 翻页；`Ctrl/Cmd+F` 全文搜索；`Ctrl/Cmd+S` 保存；`Escape` 取消当前笔划或选区。
+常用快捷键：`P` 切换钢笔，`E` 切换橡皮擦，`L` 切换套索，`H` 切换平移工具；`Ctrl/Cmd+Z` 撤销，`Ctrl/Cmd+Shift+Z` 重做；`Ctrl/Cmd+Shift+V` 使用内部选区剪贴板（`Ctrl/Cmd+V` 保留给系统剪贴板）；`Delete` 删除选区；`PageUp/PageDown` 翻页；`Ctrl/Cmd+F` 全文搜索；`Ctrl/Cmd+S` 保存；`Escape` 取消当前笔划或选区。
 
 ## 功能亮点
 

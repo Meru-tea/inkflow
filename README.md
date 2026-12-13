@@ -40,7 +40,7 @@ The interface follows Obsidian theme variables and adapts automatically to light
 - Exports are saved in `手写笔记/导出/`; Markdown indexes are saved in the notebook folder.
 - Use **Copy page link** or **Copy embed link** to link or live-embed pages and infinite-canvas bookmarks via `![[手写笔记/Notebook.inkflow#PAGE_OR_BOOKMARK_ID]]` in Markdown and Canvas (fully compatible with legacy `.penbook` files, `obsidian://penbook` links, and ```` ```penbook ```` code blocks).
 
-Default shortcuts include `P` for pen, `E` for eraser, `L` for lasso, `H` for hand, `Ctrl/Cmd+Z` to undo, `Ctrl/Cmd+Shift+Z` to redo, `Ctrl/Cmd+C/V` for the internal selection clipboard, `Delete` to remove a selection, `PageUp/PageDown` to navigate pages, `Ctrl/Cmd+F` to search, `Ctrl/Cmd+S` to save, and `Escape` to cancel the current stroke or selection.
+Default shortcuts include `P` for pen, `E` for eraser, `L` for lasso, `H` for hand, `Ctrl/Cmd+Z` to undo, `Ctrl/Cmd+Shift+Z` to redo, `Ctrl/Cmd+Shift+V` for the internal selection clipboard (`Ctrl/Cmd+V` remains the system clipboard), `Delete` to remove a selection, `PageUp/PageDown` to navigate pages, `Ctrl/Cmd+F` to search, `Ctrl/Cmd+S` to save, and `Escape` to cancel the current stroke or selection.
 
 ## Features
 

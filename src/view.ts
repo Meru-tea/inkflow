@@ -20,7 +20,7 @@ import { extendLaserTrail } from './laser';
 import { SHORTCUTS, ShortcutAction, EDIT_ACTIONS, SELECTION_ACTIONS, shortcutAction, shortcutHint } from './shortcuts';
 import { pageAtOffset } from './page-navigation';
 import { SelectionClipboard, selectionClipboard, pasteItems } from './selection-clipboard';
-import { importPdfPages } from './pdf-import';
+import { importPdfPages, createPdfPageShells, shouldUsePdfShells } from './pdf-import';
 import { cropPage, rotateCrop } from './page-crop';
 import { A4_HEIGHT, A4_WIDTH, Camera, INFINITE_MAX_ZOOM, INFINITE_MIN_ZOOM, Rect, Size, buildVirtualExportPage, clampInfiniteZoom, computeA4Tiles, contentBounds, drawInfiniteBackground, filterVisibleItems, fitCameraToBounds, itemAABB, pinchTransform, rectsIntersect, renderInfiniteExportCanvas, screenToWorld, visibleWorldRect, worldToScreen, zoomAtScreenPoint } from './infinite';
 import { DEFAULT_PEN_FAVORITES, MAX_PEN_FAVORITES, PenFavorite, normalizePenFavorites, renderPenFavoritesDock, upsertPenFavorite } from './pen-favorites';
@@ -136,8 +136,8 @@ export class InkFlowView extends TextFileView {
   touches=new Map<number,{x:number;y:number}>();pinch?:{distance:number;zoom:number;cx:number;cy:number};lastPen=0;
   private touchPinching=false;
   renderEpoch=0;thumbEpoch=0;closed=false;sidebarQuery='';penButtons=new Map<Tool,HTMLButtonElement>();resizeObserver?:ResizeObserver;
-  protected isPdfSidecarMode=false;
-  private saveTimer?:number;protected dirty=false;protected dirtyVersion=0;private inFlightWrite?:string;private saving:Promise<void>=Promise.resolve();
+  protected isPdfSidecarMode=false;protected lazyPdfPages=false;
+  private saveTimer?:number;protected dirty=false;protected dirtyVersion=0;private inFlightWrite?:string;private saving:Promise<void>=Promise.resolve();private saveFailed=false;
   private wasActive=false;
   private pageObservers:IntersectionObserver[]=[];private thumbObservers:IntersectionObserver[]=[];
   private toolbarLeft!:HTMLElement;private toolbarRight!:HTMLElement;private toolbarScrollWrap!:HTMLElement;private contextRow!:HTMLElement;private historyEl!:HTMLElement;
@@ -230,11 +230,12 @@ export class InkFlowView extends TextFileView {
       this.selection.clear();this.renderer.clear();void this.pdfs.clear();this.render();}
     catch(error){this.valid=false;this.contentEl.empty();this.contentEl.createDiv({cls:'pb-error',text:String(error)});}
   }
-  clear(){this.cancelPenHold();this.finishGesture(false);this.touches.clear();this.pinch=undefined;this.infinitePinch=undefined;this.touchPinching=false;this.releaseSurfaces();this.thumbsController?.abort();this.snapshots.clear();this.undoStack=[];this.redoStack=[];this.selection.clear();this.index=0;this.valid=false;this.renderer.clear();void this.pdfs.clear();if(this.saveTimer)window.clearTimeout(this.saveTimer);this.saveTimer=undefined;this.dirty=false;this.dirtyVersion=0;this.lastWritten=undefined;this.lastWrittenSig=undefined;this.inFlightWrite=undefined;
+  clear(){this.inlineEditor?.finish(true);this.cancelPenHold();this.finishGesture(false);this.touches.clear();this.pinch=undefined;this.infinitePinch=undefined;this.touchPinching=false;this.releaseSurfaces();this.thumbsController?.abort();this.snapshots.clear();this.undoStack=[];this.redoStack=[];this.selection.clear();this.index=0;this.valid=false;this.renderer.clear();void this.pdfs.clear();if(this.saveTimer)window.clearTimeout(this.saveTimer);this.saveTimer=undefined;this.dirty=false;this.dirtyVersion=0;this.lastWritten=undefined;this.lastWrittenSig=undefined;this.inFlightWrite=undefined;
     this.pdfSearch?.destroy();this.pdfSearch=undefined;this.activeGuides=[];this.activeBookmarkId=undefined;
     this.camera={x:0,y:0,zoom:1};this.showGuides=false;this.minimapVisible=false;this.spacePanning=false;this.middlePan=undefined;this.infinitePinch=undefined;this.sidebarInitBook=undefined;if(this.cameraSaveTimer!==undefined){window.clearTimeout(this.cameraSaveTimer);this.cameraSaveTimer=undefined;}if(this.infiniteFrame!==undefined){cancelAnimationFrame(this.infiniteFrame);this.infiniteFrame=undefined;}}
   async onOpen(){this.closed=false;this.contentEl.addClass('pb-view-content');
     this.wasActive=this.app.workspace.getActiveViewOfType(InkFlowView)===this;
+    if(this.app.vault.on)this.registerEvent(this.app.vault.on('rename',(changed,oldPath)=>{let touched=false;for(const resource of Object.values(this.book.resources)){if(resource.type==='pdf'&&resource.vaultPath&&normalizePath(resource.vaultPath)===normalizePath(oldPath)){resource.vaultPath=normalizePath(changed.path);touched=true;}}if(touched&&this.valid){this.dirty=true;this.dirtyVersion=(this.dirtyVersion??0)+1;void this.run(()=>this.flush());}}));
     this.registerEvent(this.app.workspace.on('active-leaf-change',leaf=>{const active=leaf?.view===this;if(this.wasActive&&!active)void this.run(()=>this.savePendingEdits());this.wasActive=active;}));
     // Obsidian waits for quit Tasks; an async beforeunload callback alone cannot
     // keep the window alive until the vault write has completed.
@@ -260,7 +261,7 @@ export class InkFlowView extends TextFileView {
   private snapshot():Snapshot{return this.snapshots.capture(this.book);}
   private trimHistory(){const maxEntries=Platform.isMobile?35:50,maxBytes=Platform.isMobile?24*1024*1024:64*1024*1024;while(this.undoStack.length>1&&(this.undoStack.length+this.redoStack.length>maxEntries||historyWeight([...this.undoStack,...this.redoStack])>maxBytes))this.undoStack.shift();while(this.redoStack.length>1&&(this.undoStack.length+this.redoStack.length>maxEntries||historyWeight([...this.undoStack,...this.redoStack])>maxBytes))this.redoStack.shift();}
   private push(before:Snapshot){this.undoStack.push(before);this.redoStack=[];this.trimHistory();}
-  private changed(before?:Snapshot){if(before)this.push(before);this.updateHistory();this.book.modified=new Date().toISOString();this.dirty=true;this.dirtyVersion=(this.dirtyVersion??0)+1;if(this.saveTimer)window.clearTimeout(this.saveTimer);this.saveTimer=window.setTimeout(()=>void this.flush(),650);this.updateSelectionBar();}
+  private changed(before?:Snapshot){if(before)this.push(before);this.updateHistory();this.book.modified=new Date().toISOString();this.dirty=true;this.saveFailed=false;this.dirtyVersion=(this.dirtyVersion??0)+1;if(this.saveTimer)window.clearTimeout(this.saveTimer);this.saveTimer=window.setTimeout(()=>void this.flush(),650);this.updateSelectionBar();}
   protected async writeViewData(file:TFile,data:string):Promise<void>{await this.app.vault.modify(file,data);}
   protected async flush(){if(!this.valid||!this.dirty||!this.file){await this.saving;return;}if(this.saveTimer)window.clearTimeout(this.saveTimer);this.saveTimer=undefined;
     if(this.gesture){this.saveTimer=window.setTimeout(()=>void this.flush(),650);return;}
@@ -274,15 +275,16 @@ export class InkFlowView extends TextFileView {
         if(this.isPdfSidecarMode||data.length>2*1024*1024){this.lastWritten=undefined;this.raw='';}
         else{this.lastWritten=data;this.raw=data;}
         if(this.dirtyVersion===writeVersion)this.dirty=false;
+        this.saveFailed=false;
       }
     });
-    try{await this.saving;}catch(error){if(this.file===file)this.dirty=true;new Notice('保存失败，请保持笔记本打开并检查存储空间。');console.error(error);}
+    try{await this.saving;}catch(error){if(this.file===file){this.dirty=true;this.saveFailed=true;}new Notice('保存失败，请保持笔记本打开并检查存储空间。');console.error(error);}
     finally{if(this.inFlightWrite===data)this.inFlightWrite=undefined;}
-    if(!this.closed&&this.file===file&&this.dirty&&this.valid&&!this.saveTimer){this.saveTimer=window.setTimeout(()=>void this.flush(),650);}
+    if(!this.closed&&this.file===file&&this.dirty&&this.valid&&!this.saveTimer&&!this.saveFailed){this.saveTimer=window.setTimeout(()=>void this.flush(),650);}
   }
   get page(){return this.book.pages[this.index];}
-  async undo(){await this.finishGesture(true);const b=this.undoStack.pop();if(!b)return;this.redoStack.push(this.snapshot());this.trimHistory();Object.assign(this.book,clone(b));this.index=Math.min(this.index,this.book.pages.length-1);this.selection.clear();this.changed();this.render(true);}
-  async redo(){await this.finishGesture(true);const b=this.redoStack.pop();if(!b)return;this.undoStack.push(this.snapshot());this.trimHistory();Object.assign(this.book,clone(b));this.index=Math.min(this.index,this.book.pages.length-1);this.selection.clear();this.changed();this.render(true);}
+  async undo(){this.inlineEditor?.finish(true);await this.finishGesture(true);const b=this.undoStack.pop();if(!b)return;this.redoStack.push(this.snapshot());this.trimHistory();Object.assign(this.book,clone(b));this.index=Math.min(this.index,this.book.pages.length-1);this.selection.clear();this.changed();this.render(true);}
+  async redo(){this.inlineEditor?.finish(true);await this.finishGesture(true);const b=this.redoStack.pop();if(!b)return;this.undoStack.push(this.snapshot());this.trimHistory();Object.assign(this.book,clone(b));this.index=Math.min(this.index,this.book.pages.length-1);this.selection.clear();this.changed();this.render(true);}
   navigate(delta:number){if(this.infinite)return;this.goTo(Math.max(0,Math.min(this.book.pages.length-1,this.index+delta)));}
   goToId(id:string){if(this.infinite){if(this.book.bookmarks?.some(b=>b.id===id)){this.goToBookmarkId(id);return;}const target=this.page.items.find(o=>o.id===id);if(target)this.focusItem(target);return;}const i=this.book.pages.findIndex(p=>p.id===id);if(i>=0)this.goTo(i);}
   goToBookmarkId(id:string){const bm=this.book.bookmarks?.find(b=>b.id===id);if(!bm)return;this.finishGesture(true);this.activeBookmarkId=bm.id;this.setInfiniteCamera({x:bm.x,y:bm.y,zoom:bm.zoom});this.drawSidebar();new Notice(`已跳转到视角书签：${bm.title}`);}
@@ -463,7 +465,12 @@ export class InkFlowView extends TextFileView {
     this.thumbsController?.abort();this.thumbsController=new AbortController();const signal=this.thumbsController.signal;
     this.thumbObservers.forEach(o=>o.disconnect());this.thumbObservers=[];
     this.thumbEpoch++;const epoch=this.thumbEpoch;this.sidebar.empty();
-    const search=this.sidebar.createEl('input',{attr:{type:'search',placeholder:'搜索页面与内容',value:this.sidebarQuery}});search.oninput=()=>{this.sidebarQuery=search.value;this.drawSidebar();const next=this.sidebar.querySelector('input');next?.focus();};
+    const search=this.sidebar.createEl('input',{attr:{type:'search',placeholder:'搜索页面与内容',value:this.sidebarQuery}});
+    let composing=false;
+    const applySearch=()=>{this.sidebarQuery=search.value;this.drawSidebar();const next=this.sidebar.querySelector('input');next?.focus();};
+    search.addEventListener('compositionstart',()=>{composing=true;});
+    search.addEventListener('compositionend',()=>{composing=false;applySearch();});
+    search.oninput=()=>{this.sidebarQuery=search.value;if(composing)return;applySearch();};
     const cards=this.sidebar.createDiv();const query=this.sidebarQuery.toLowerCase();
     const thumbnails=new Map<Element,()=>void>(),thumbnailObserver=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){thumbnailObserver.unobserve(entry.target);thumbnails.get(entry.target)?.();thumbnails.delete(entry.target);}},{root:this.sidebar});this.thumbObservers.push(thumbnailObserver);
     this.book.pages.forEach((p,i)=>{
@@ -471,11 +478,13 @@ export class InkFlowView extends TextFileView {
       const card=cards.createDiv('pb-page-card');card.toggleClass('is-active',i===this.index);card.tabIndex=0;card.setAttribute('role','button');card.setAttribute('aria-label',p.title||`第 ${i+1} 页`);
       this.pageCards.set(p.id,card);
       this.sidebarItems.set(p.id,{items:p.items,length:p.items.length});
-      const thumbScale=Math.min(96/p.width,512/p.height),thumb=card.createEl('canvas');thumb.width=Math.max(1,Math.round(p.width*thumbScale));thumb.height=Math.max(1,Math.round(p.height*thumbScale));const ctx=thumb.getContext('2d')!;ctx.save();ctx.scale(thumbScale,thumbScale);this.renderer.paper(ctx,p);ctx.restore();
+      const thumbScale=Math.min(96/p.width,512/p.height),thumbW=Math.max(1,Math.round(p.width*thumbScale)),thumbH=Math.max(1,Math.round(p.height*thumbScale)),thumb=card.createEl('canvas');
+      thumb.width=1;thumb.height=1;thumb.style.height=`${Math.round(thumbH/thumbW*88)}px`;
       card.createEl('span',{text:`${i+1}. ${p.title||'未命名页面'}`});if(p.bookmark)icon(card.createSpan({cls:'pb-page-star'}),'bookmark',18);if(p.locked){card.setAttribute('aria-label',`${p.title||`第 ${i+1} 页`} · 已锁定`);const badge=card.createSpan({cls:'pb-page-lock',attr:{title:'页面已锁定','aria-label':'页面已锁定'}});icon(badge,'lock',16);}
       card.onclick=()=>this.goTo(i);card.oncontextmenu=e=>{e.preventDefault();this.goTo(i);this.pageMenu(e);};card.onkeydown=e=>{if(e.key==='Enter')this.goTo(i);};
       card.draggable=true;card.ondragstart=e=>e.dataTransfer?.setData('application/inkflow-page',p.id);card.ondragover=e=>{if(e.dataTransfer?.types.includes('application/inkflow-page'))e.preventDefault();};card.ondrop=e=>{e.preventDefault();const id=e.dataTransfer?.getData('application/inkflow-page'),from=this.book.pages.findIndex(p=>p.id===id);if(from>=0&&from!==i){const before=this.snapshot();const [moved]=this.book.pages.splice(from,1);this.book.pages.splice(i,0,moved);this.index=i;this.changed(before);this.refreshPagesPreserveScroll();}};
-      const paint=()=>void this.run(async()=>{if(signal.aborted||this.root.hasClass('pb-sidebar-hidden')||this.root.hasClass('pb-immersive'))return;const surface=this.surfaces.find(s=>s.page===p&&s.bg.width>1&&s.visible&&s.backgroundReady);const canvas=document.createElement('canvas');canvas.width=thumb.width;canvas.height=thumb.height;try{if(surface){canvas.getContext('2d')!.drawImage(surface.bg,0,0,canvas.width,canvas.height);}else await this.pdfs.background(canvas,p,this.book,this.renderer,thumbScale,signal);if(signal.aborted||epoch!==this.thumbEpoch||!card.isConnected)return;const ctx=canvas.getContext('2d')!;ctx.save();ctx.scale(thumbScale,thumbScale);await this.renderer.objects(ctx,p,this.book);ctx.restore();if(signal.aborted||epoch!==this.thumbEpoch||!card.isConnected)return;const c=thumb.getContext('2d')!;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,thumb.width,thumb.height);c.drawImage(canvas,0,0,thumb.width,thumb.height);}finally{canvas.width=canvas.height=1;}});
+      const paint=()=>void this.run(async()=>{if(signal.aborted||this.root.hasClass('pb-sidebar-hidden')||this.root.hasClass('pb-immersive'))return;const surface=this.surfaces.find(s=>s.page===p&&s.bg.width>1&&s.visible&&s.backgroundReady);const canvas=document.createElement('canvas');canvas.width=thumbW;canvas.height=thumbH;try{if(surface){canvas.getContext('2d')!.drawImage(surface.bg,0,0,canvas.width,canvas.height);}else await this.pdfs.background(canvas,p,this.book,this.renderer,thumbScale,signal);if(signal.aborted||epoch!==this.thumbEpoch||!card.isConnected)return;const ctx=canvas.getContext('2d')!;ctx.save();ctx.scale(thumbScale,thumbScale);await this.renderer.objects(ctx,p,this.book);ctx.restore();if(signal.aborted||epoch!==this.thumbEpoch||!card.isConnected)return;if(thumb.width!==thumbW||thumb.height!==thumbH){thumb.width=thumbW;thumb.height=thumbH;}
+        const c=thumb.getContext('2d')!;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,thumbW,thumbH);c.drawImage(canvas,0,0,thumbW,thumbH);}finally{canvas.width=canvas.height=1;}});
       this.thumbPainters.set(p.id,paint);if(i===this.index)paint();else{thumbnails.set(card,paint);thumbnailObserver.observe(card);}
     });
     this.button(this.sidebar,'＋ 添加页面','添加页面',()=>this.addPage()).addClass('pb-sidebar-add');
@@ -680,7 +689,7 @@ export class InkFlowView extends TextFileView {
   }
   private bindSurfaceEvents(s:Surface){
     const {ui,page:p}=s;
-    ui.addEventListener('pointerdown',e=>this.pointerDown(e,s));ui.addEventListener('pointermove',e=>this.pointerMove(e,s));ui.addEventListener('pointerup',e=>this.pointerUp(e));ui.addEventListener('pointercancel',e=>this.pointerCancel(e));ui.addEventListener('pointerleave',()=>{if(!this.gesture){this.hover=undefined;this.paintUI(s);}});ui.addEventListener('lostpointercapture',e=>{if(this.middlePan?.pointerId===e.pointerId){this.middlePan=undefined;for(const v of this.surfaces)v.sheet.removeClass('is-panning');return;}this.cleanupLostTouch(e.pointerId);const g=this.gesture;if(!g||g.pointer!==e.pointerId||g.ending)return;this.cancelPenHold();const moved=Boolean(g.mode&&g.original&&g.original.length&&(Math.abs(g.last[0]-g.start[0])>1e-3||Math.abs(g.last[1]-g.start[1])>1e-3));this.finishGesture(moved);});
+    ui.addEventListener('pointerdown',e=>this.pointerDown(e,s));ui.addEventListener('pointermove',e=>this.pointerMove(e,s));ui.addEventListener('pointerup',e=>this.pointerUp(e));ui.addEventListener('pointercancel',e=>this.pointerCancel(e));ui.addEventListener('pointerleave',()=>{if(!this.gesture){this.hover=undefined;this.paintUI(s);}});ui.addEventListener('lostpointercapture',e=>{if(this.middlePan?.pointerId===e.pointerId){this.middlePan=undefined;for(const v of this.surfaces)v.sheet.removeClass('is-panning');return;}this.cleanupLostTouch(e.pointerId);const g=this.gesture;if(!g||g.pointer!==e.pointerId||g.ending)return;this.cancelPenHold();const moved=this.gestureHasMovement(g);this.finishGesture(moved);});
     ui.addEventListener('contextmenu',e=>{e.preventDefault();if(this.lastPointerType==='pen'||this.penHoldFired){this.penHoldFired=false;return;}this.pageMenu(e);});ui.addEventListener('dblclick',e=>{if(this.reading)return;const pt=this.point(e,s),o=[...p.items].reverse().find(o=>contains(o,pt[0],pt[1]));if(o)void this.run(()=>this.editItem(o,pt));});
     let press:{x:number;y:number}|undefined;
     ui.addEventListener('pointerdown',e=>press={x:e.clientX,y:e.clientY});
@@ -891,12 +900,14 @@ export class InkFlowView extends TextFileView {
       if(s.ui.width!==1)s.ui.width=1;if(s.ui.height!==1)s.ui.height=1;
       return;
     }
-    let offsetX=0,offsetY=0;
+    let offsetX=0,offsetY=0,overlayMargin=0;
     if(overlay){
       if(s.ui.parentElement!==this.stage)this.stage.appendChild(s.ui);
       const sheet=s.sheet.getBoundingClientRect(),stage=this.stage.getBoundingClientRect();offsetX=sheet.left-stage.left-this.stage.clientLeft;offsetY=sheet.top-stage.top-this.stage.clientTop;
-      Object.assign(s.ui.style,{position:'absolute',left:`${this.stage.scrollLeft}px`,top:`${this.stage.scrollTop}px`,right:'auto',bottom:'auto',width:`${this.stage.clientWidth}px`,height:`${this.stage.clientHeight}px`,zIndex:'5'});
-      const w=Math.round(this.stage.clientWidth*ratio),h=Math.round(this.stage.clientHeight*ratio);if(s.ui.width!==w||s.ui.height!==h){s.ui.width=w;s.ui.height=h;this.eraserCursorRects.delete(s);}
+      overlayMargin=56;
+      const cssW=sheet.width+overlayMargin*2,cssH=sheet.height+overlayMargin*2;
+      Object.assign(s.ui.style,{position:'absolute',left:`${this.stage.scrollLeft+offsetX-overlayMargin}px`,top:`${this.stage.scrollTop+offsetY-overlayMargin}px`,right:'auto',bottom:'auto',width:`${cssW}px`,height:`${cssH}px`,zIndex:'5'});
+      const w=Math.round(cssW*ratio),h=Math.round(cssH*ratio);if(s.ui.width!==w||s.ui.height!==h){s.ui.width=w;s.ui.height=h;this.eraserCursorRects.delete(s);}
     }else{
       if(s.ui.parentElement!==s.sheet)s.sheet.appendChild(s.ui);
       Object.assign(s.ui.style,{position:'absolute',left:'0',top:'0',right:'',bottom:'',width:'100%',height:'100%',zIndex:''});
@@ -907,7 +918,7 @@ export class InkFlowView extends TextFileView {
       if(this.infinite&&view){
         ctx.setTransform(ratio,0,0,ratio,0,0);ctx.translate(view.w/2,view.h/2);ctx.scale(this.camera.zoom,this.camera.zoom);ctx.translate(-this.camera.x,-this.camera.y);
       }else{
-        ctx.setTransform(ratio,0,0,ratio,0,0);ctx.translate(offsetX,offsetY);ctx.scale(this.zoom,this.zoom);
+        ctx.setTransform(ratio,0,0,ratio,0,0);ctx.translate(overlayMargin||offsetX,overlayMargin||offsetY);ctx.scale(this.zoom,this.zoom);
       }
     };
     if(!this.reading&&(this.gesture?.tool==='eraser'||!this.gesture&&['pen','eraser'].includes(this.tool))&&!(s.page===this.page&&this.selection.size>0)&&!preview&&!polygon&&!this.laserTrail&&!hasSearchOnPage&&!this.activeGuides?.length&&!drawingConnector){
@@ -1072,7 +1083,25 @@ export class InkFlowView extends TextFileView {
       }
       if(this.touches.size>2||this.touchPinching)return;
     }
-    if(this.gesture){if(this.gesture.pointerType===e.pointerType)return;this.finishGesture(true);}const pt=this.point(e,s);let tool=this.reading?'hand':this.tool;if(e.pointerType==='pen'&&(e.button===5||(e.buttons&32)!==0||e.button===2))tool='eraser';
+    if(this.gesture){
+      const previous=this.gesture;
+      if(previous.tool==='eraser'&&previous.ending&&!previous.finalized){
+        previous.finalized=true;this.gesture=undefined;
+        if(previous.edited)this.changed(previous.before);
+      }else if(previous.pointerType===e.pointerType)return;
+      else this.finishGesture(true);
+    }
+    const pt=this.point(e,s);let tool=this.reading?'hand':this.tool;if(e.pointerType==='pen'&&(e.button===5||(e.buttons&32)!==0||e.button===2))tool='eraser';
+    if(s.ui.parentElement===this.stage){
+      const rect=s.sheet.getBoundingClientRect(),inside=e.clientX>=rect.left&&e.clientX<=rect.right&&e.clientY>=rect.top&&e.clientY<=rect.bottom;
+      if(!inside){
+        const frame=tool==='lasso'?this.selectionFrame():null;
+        if(!frame||!this.selectionHit(pt,frame)){
+          if(s.ui.hasPointerCapture(e.pointerId))s.ui.releasePointerCapture(e.pointerId);
+          return;
+        }
+      }
+    }
     if(this.sampleColor){this.sampleColor=false;const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d')!;
       if(this.infinite){const r=s.sheet.getBoundingClientRect(),sx=(e.clientX-r.left)*s.bg.width/Math.max(1,r.width),sy=(e.clientY-r.top)*s.bg.height/Math.max(1,r.height);for(const layer of[s.bg,s.ink])ctx.drawImage(layer,sx,sy,1,1,0,0,1,1);}
       else{for(const layer of[s.bg,s.ink])ctx.drawImage(layer,pt[0]*layer.width/s.page.width,pt[1]*layer.height/s.page.height,1,1,0,0,1,1);}
@@ -1236,6 +1265,14 @@ export class InkFlowView extends TextFileView {
     if(!this.gesture||this.gesture.pointer===e.pointerId)this.cancelPenHold();
     if(this.gesture?.pointer===e.pointerId){const g=this.gesture;const end=this.point(e,g.surface);if(g.tool==='eraser'&&!g.ending)this.queueErase(g,g.last,end);g.last=end;if(g.tool==='pen'&&Math.hypot(end[0]-g.points.at(-1)![0],end[1]-g.points.at(-1)![1])>.2)g.points.push(end);this.finishGesture(true);}
   }
+  private gestureHasMovement(g:Gesture):boolean{
+    if(g.mode&&g.original?.length)return Math.abs(g.last[0]-g.start[0])>1e-3||Math.abs(g.last[1]-g.start[1])>1e-3;
+    if(g.edited||g.erasedStrokes?.size)return true;
+    if(g.tool==='pen'||g.tool==='shape'||g.tool==='tape'||g.tool==='lasso'){
+      return g.points.length>1||Math.hypot(g.last[0]-g.start[0],g.last[1]-g.start[1])>1/this.zoom;
+    }
+    return false;
+  }
   private pointerCancel(e:PointerEvent){
     if(!this.gesture||this.gesture.pointer===e.pointerId)this.cancelPenHold();
     if(this.middlePan?.pointerId===e.pointerId){this.middlePan=undefined;for(const v of this.surfaces)v.sheet.removeClass('is-panning');}
@@ -1256,7 +1293,7 @@ export class InkFlowView extends TextFileView {
         }
       }
     }
-    const g=this.gesture;if(g&&g.pointer===e.pointerId){const moved=Boolean(g.mode&&g.original&&g.original.length&&(Math.abs(g.last[0]-g.start[0])>1e-3||Math.abs(g.last[1]-g.start[1])>1e-3));this.finishGesture(moved);}
+    const g=this.gesture;if(g&&g.pointer===e.pointerId){const moved=this.gestureHasMovement(g);this.finishGesture(moved);}
   }
   private finishGesture(commit:boolean):void|Promise<void>{
     const current=this.gesture;
@@ -1562,9 +1599,9 @@ export class InkFlowView extends TextFileView {
     if(objects.every(o=>o.kind==='sticky'))this.button(this.selectionBar,'解决便签','标记或取消已解决',()=>mutate(()=>objects.forEach(o=>o.resolved=!o.resolved)));
   }
   private copySelection(objects=this.page.items.filter(o=>this.selection.has(o.id)),notify=true){if(!objects.length)return;this.clipboard=selectionClipboard(objects,this.book);if(notify)new Notice('选区已复制，可切换到其他笔记本粘贴。');}
-  private pasteSelection(){if(!this.clipboard)return;const before=this.snapshot(),copied=pasteItems(this.clipboard,this.book);
+  private pasteSelection(){if(this.page.locked){new Notice('页面已锁定，请先解锁');return;}if(!this.clipboard)return;const before=this.snapshot(),copied=pasteItems(this.clipboard,this.book);
     if(this.infinite&&copied.length){const cb=contentBounds(copied,0),vr=visibleWorldRect(this.camera,this.stageSize());if(cb&&!rectsIntersect(cb,vr)){const dx=this.camera.x-(cb.x+cb.w/2),dy=this.camera.y-(cb.y+cb.h/2);for(const o of copied){o.x+=dx;o.y+=dy;}}}
-    this.page.items.push(...copied);this.selection=new Set(copied.map(o=>o.id));this.tool='lasso';this.changed(before);this.repaint();this.drawSidebar();this.drawToolbar();}
+    this.page.items.push(...copied);clearDanglingBindings(this.page.items);this.selection=new Set(copied.map(o=>o.id));this.tool='lasso';this.changed(before);this.repaint();this.drawSidebar();this.drawToolbar();}
   private async transform(){const objects=this.page.items.filter(o=>this.selection.has(o.id)&&!o.locked);if(!objects.length)return;
     const v=await form(this.app,'变换选区',[{key:'rotate',name:'旋转角度（增量）',value:'0',type:'number'},{key:'scale',name:'缩放比例 %',value:'100',type:'number'},{key:'opacity',name:'透明度 %',value:String(Math.round(objects[0].opacity*100)),type:'number'}]);if(!v)return;
     const rotation=Number(v.rotate),scale=Number(v.scale)/100,opacity=Number(v.opacity)/100;if(!Number.isFinite(rotation)||!Number.isFinite(scale)||scale<.05||scale>20||!Number.isFinite(opacity)){new Notice('请输入有效的变换参数');return;}
@@ -1648,7 +1685,7 @@ export class InkFlowView extends TextFileView {
     if(this.infinite&&['previous-page','next-page','first-page','last-page','new-page'].includes(action))return false;
     if(this.page.locked&&EDIT_ACTIONS.has(action))return false;
     if(SELECTION_ACTIONS.has(action)&&!this.selection.size)return false;
-    if(action==='paste'&&!this.clipboard)return false;
+    if(action==='paste-internal'&&!this.clipboard)return false;
     return true;
   }
   private key(e:KeyboardEvent){
@@ -1678,7 +1715,7 @@ export class InkFlowView extends TextFileView {
       case 'copy':this.copySelection();break;
       case 'cut':if(editable.length){this.copySelection(editable,false);mutate(()=>{this.page.items=this.page.items.filter(o=>!editable.includes(o));clearDanglingBindings(this.page.items);this.selection.clear();});}break;
       case 'delete':if(editable.length)mutate(()=>{this.page.items=this.page.items.filter(o=>!editable.includes(o));clearDanglingBindings(this.page.items);this.selection.clear();});break;
-      case 'paste':this.pasteSelection();break;
+      case 'paste-internal':this.pasteSelection();break;
       case 'duplicate':if(objects.length){const previous=this.clipboard;try{this.copySelection(objects,false);this.pasteSelection();}finally{this.clipboard=previous;}}break;
       case 'lock':if(objects.length)mutate(()=>{const locked=!objects.every(o=>o.locked);objects.forEach(o=>o.locked=locked);});break;
       case 'group':if(editable.length>1)mutate(()=>{const group=uid();editable.forEach(o=>o.group=group);});break;
@@ -1697,7 +1734,7 @@ export class InkFlowView extends TextFileView {
       case 'new-page':this.addPage();break;case 'export-pdf':await this.exportDialog();break;case 'page-link':await this.copyLink();break;
     }
   }
-  private async pasteEvent(e:ClipboardEvent){if(this.page.locked||(e.target as HTMLElement).closest('input,textarea,[contenteditable=true]'))return;const image=Array.from(e.clipboardData?.items??[]).find(i=>i.type.startsWith('image/'))?.getAsFile();if(image){e.preventDefault();await this.run(()=>this.importFile(image));return;}const text=e.clipboardData?.getData('text/plain');if(text&&!this.clipboard){e.preventDefault();const before=this.snapshot(),x=this.infinite?this.camera.x-200:60,y=this.infinite?this.camera.y-120:60;this.page.items.push({...item('text',x,y,400,240,this.color),text,fontSize:22});this.changed(before);this.repaint();this.drawSidebar();}}
+  private async pasteEvent(e:ClipboardEvent){if(this.page.locked||(e.target as HTMLElement).closest('input,textarea,[contenteditable=true]'))return;const image=Array.from(e.clipboardData?.items??[]).find(i=>i.type.startsWith('image/'))?.getAsFile();if(image){e.preventDefault();await this.run(()=>this.importFile(image));return;}const text=e.clipboardData?.getData('text/plain');if(text){e.preventDefault();const before=this.snapshot(),x=this.infinite?this.camera.x-200:60,y=this.infinite?this.camera.y-120:60;this.page.items.push({...item('text',x,y,400,240,this.color),text,fontSize:22});this.changed(before);this.repaint();this.drawSidebar();}}
   private addPage(){if(this.infinite)return;const before=this.snapshot();const p=newPage(this.page.paper);p.width=this.page.width;p.height=this.page.height;p.color=this.page.color;p.spacing=this.page.spacing;this.book.pages.splice(this.index+1,0,p);if(this.layout!=='continuous')this.index++;this.selection.clear();this.changed(before);this.refreshPagesPreserveScroll();if(this.layout==='continuous')new Notice(`已在第 ${this.index+1} 页后插入空白页`);}
   private applyInfiniteBackground(draft:{paper:Paper;color:string;spacing:number;showGuides:boolean}){
     const styleChanged=this.page.paper!==draft.paper||this.page.color!==draft.color||this.page.spacing!==draft.spacing;
@@ -1894,8 +1931,17 @@ export class InkFlowView extends TextFileView {
       }
       if(isPdf){
         new Notice('正在导入 PDF…');
-        const pages=await this.pdfs.withDocument(key,book,pdf=>importPdfPages(pdf,key,resource.name,book));
+        const pages=await this.pdfs.withDocument(key,book,async pdf=>{
+          if(shouldUsePdfShells(resource.size??0,pdf.numPages)){
+            this.lazyPdfPages=true;
+            new Notice('大型 PDF 已快速建立页面：原始批注先以背景显示，手写与导出不受影响。',6000);
+            return createPdfPageShells(pdf,key,resource.name);
+          }
+          this.lazyPdfPages=false;
+          return importPdfPages(pdf,key,resource.name,book);
+        });
         if(this.closed||this.book!==book)throw new Error('笔记本已切换，导入已取消');
+        if(this.lazyPdfPages&&pages.length>200)this.layout='single';
         const replaced=replaceEmpty&&book.pages.length===1&&!this.page.items.length&&!this.page.background;
         if(replaced){book.pages=pages;this.index=0;}else{book.pages.splice(this.index+1,0,...pages);if(this.layout!=='continuous')this.index++;}
         this.changed(before);
@@ -1925,7 +1971,7 @@ export class InkFlowView extends TextFileView {
       add('导出 PDF…',()=>this.exportDialog());add('导出 PNG…',()=>this.exportPng());add('导出 SVG（笔迹为矢量）',()=>this.exportSvg());add('Markdown 内容与书签索引',()=>this.exportIndex());add('复制嵌入链接（![[...]]）',()=>this.copyEmbedLink());add('笔记本原始文件副本',async()=>{await this.flush();await this.plugin.writeBinary(`${this.book.title}.${NOTEBOOK_EXT}`,new TextEncoder().encode(this.getViewData()));});add('导出预览图供 Markdown 嵌入',()=>this.preview());this.showMenu(menu);return;
     }
     add('导出 PDF…',()=>this.exportDialog());
-    if(this.isPdfSidecarMode&&this.file?.extension==='pdf')add('写回覆盖原 PDF…',()=>this.writeBackToSourcePdf());
+    if(this.isPdfSidecarMode&&this.file?.extension?.toLowerCase()==='pdf')add('写回覆盖原 PDF…',()=>this.writeBackToSourcePdf());
     add('当前页 PNG',()=>this.exportPng());add('当前页 SVG（笔迹为矢量）',()=>this.exportSvg());add('Markdown 页面索引',()=>this.exportIndex());add('复制嵌入链接（![[...]]）',()=>this.copyEmbedLink());add('笔记本原始文件副本',async()=>{await this.flush();await this.plugin.writeBinary(`${this.book.title}.${NOTEBOOK_EXT}`,new TextEncoder().encode(this.getViewData()));});add('导出当前页预览供 Markdown 嵌入',()=>this.preview());this.showMenu(menu);
   }
   async exportDialog(){
@@ -1991,9 +2037,10 @@ export class InkFlowView extends TextFileView {
   }
   protected async writeBackToSourcePdf(){
     const file=this.file;
-    if(!file||file.extension!=='pdf')return;
+    if(!file||file.extension.toLowerCase()!=='pdf')return;
     const ok=await confirmAction(this.app,'写回覆盖原 PDF','将当前所有页面与批注写入并覆盖原 PDF 文件（建议重要文档先另存备份）。是否继续？','覆盖写回');
     if(!ok)return;
+    const previous=this.book;
     new Notice('正在写回原 PDF…');
     await this.flush();
     const exportPages=clone(this.book.pages),bookCopy={...this.book,pages:exportPages,resources:{...this.book.resources}};
@@ -2003,10 +2050,21 @@ export class InkFlowView extends TextFileView {
     const freshBook=newBook(file.basename);
     const key=uid();
     freshBook.resources[key]={type:'pdf',name:file.name,mime:'application/pdf',data:'',size:bytes.byteLength,vaultPath:file.path};
-    const pages=await this.pdfs.withDocument(key,freshBook,pdf=>importPdfPages(pdf,key,file.name,freshBook));
+    const pages=await this.pdfs.withDocument(key,freshBook,async pdf=>{
+      if(shouldUsePdfShells(bytes.byteLength,pdf.numPages)){
+        this.lazyPdfPages=true;
+        new Notice('PDF 已写回；大型文档以快速页面模式重新载入');
+        return createPdfPageShells(pdf,key,file.name);
+      }
+      this.lazyPdfPages=false;
+      return importPdfPages(pdf,key,file.name,freshBook);
+    });
     if(this.closed||this.file!==file)return;
-    freshBook.pages=pages;
-    this.book=freshBook;
+      freshBook.title=previous.title;freshBook.tags=[...previous.tags];freshBook.cover=previous.cover;
+      freshBook.coverStyle=previous.coverStyle;freshBook.spineColor=previous.spineColor;freshBook.hasCover=previous.hasCover;
+      for(let i=0;i<pages.length;i++){const old=previous.pages[i];if(!old)continue;pages[i].title=old.title;pages[i].tags=[...old.tags];pages[i].bookmark=old.bookmark;pages[i].locked=old.locked;pages[i].paper=old.paper;pages[i].color=old.color;pages[i].spacing=old.spacing;pages[i].outline=old.outline;pages[i].pdfBookmarks=old.pdfBookmarks;}
+      freshBook.pages=pages;
+      this.book=freshBook;
     this.index=Math.min(this.index,Math.max(0,this.book.pages.length-1));
     this.selection.clear();
     this.undoStack=[];this.redoStack=[];this.snapshots.clear();
@@ -2034,9 +2092,10 @@ export class InkFlowView extends TextFileView {
 export class PdfInkFlowView extends InkFlowView {
   protected override isPdfSidecarMode=true;
   private nativeSwitchAction?:HTMLElement;
+  private lastSidecarData?:string;
   override getViewType(){return PDF_VIEW_TYPE;}
   override getDisplayText(){return this.file?`${this.file.basename}（批注）`:'InkFlow PDF';}
-  override canAcceptExtension(extension:string){return extension==='pdf';}
+  override canAcceptExtension(extension:string){return extension.toLowerCase()==='pdf';}
   override async onOpen(){
     await super.onOpen();
     if(!this.nativeSwitchAction){
@@ -2054,10 +2113,24 @@ export class PdfInkFlowView extends InkFlowView {
   override async save(_clear?:boolean){await this.flush();}
   override requestSave=()=>{void this.flush();};
   protected override async writeViewData(file:TFile,data:string):Promise<void>{
-    await writePdfSidecar(this.app,file.path,data,this.plugin.settings.pdfAnnotationFolder);
+    const folder=this.plugin.settings.pdfAnnotationFolder??'.inkflow-annotations';
+    const existing=await readPdfSidecar(this.app,file.path,folder);
+    if(existing!==null&&this.lastSidecarData!==undefined&&existing!==this.lastSidecarData&&existing!==data){
+      try{
+        await this.plugin.folder(folder);
+        const stamp=new Date().toISOString().replace(/[:.]/g,'-');
+        const conflict=await this.plugin.unique(`${folder}/${file.basename}.sync-conflict-${stamp}.inkflow`);
+        await this.app.vault.adapter.write(conflict,existing);
+        new Notice('检测到 PDF 批注被外部修改，已保留远端副本为冲突备份');
+      }catch(error){console.error('InkFlow: failed to preserve sidecar conflict',error);}
+    }
+    await writePdfSidecar(this.app,file.path,data,folder);
+    this.lastSidecarData=data;
   }
   private async loadPdfSidecarFile(file:TFile){
     this.clear();
+    this.lazyPdfPages=false;
+    this.lastSidecarData=undefined;
     this.contentEl.empty();
     this.contentEl.createDiv({cls:'pb-error',text:'正在载入 PDF 与批注…'});
     try{
@@ -2065,9 +2138,9 @@ export class PdfInkFlowView extends InkFlowView {
       if(this.closed||this.file!==file)return;
       if(saved){
         const parsed=parseBook(saved);
-        for(const resource of Object.values(parsed.resources)){
-          if(resource.type==='pdf'&&resource.vaultPath)resource.vaultPath=normalizePath(file.path);
-        }
+        const pdfResources=Object.values(parsed.resources).filter(resource=>resource.type==='pdf'&&resource.vaultPath);
+        if(pdfResources.length===1)pdfResources[0].vaultPath=normalizePath(file.path);
+        this.lastSidecarData=saved;
         this.book=parsed;
         this.valid=true;
         this.index=0;
@@ -2078,8 +2151,17 @@ export class PdfInkFlowView extends InkFlowView {
       const book=newBook(file.basename);
       const key=uid();
       book.resources[key]={type:'pdf',name:file.name,mime:'application/pdf',data:'',size:file.stat.size,vaultPath:file.path};
-      const pages=await this.pdfs.withDocument(key,book,pdf=>importPdfPages(pdf,key,file.name,book));
+      const pages=await this.pdfs.withDocument(key,book,async pdf=>{
+        if(shouldUsePdfShells(file.stat.size,pdf.numPages)){
+          this.lazyPdfPages=true;
+          new Notice('大型 PDF 已快速打开：页面与手写可立即使用，原始 PDF 批注先以背景显示。',6000);
+          return createPdfPageShells(pdf,key,file.name);
+        }
+        this.lazyPdfPages=false;
+        return importPdfPages(pdf,key,file.name,book);
+      });
       if(this.closed||this.file!==file)return;
+      if(this.lazyPdfPages&&pages.length>200)this.layout='single';
       book.pages=pages;
       this.book=book;
       this.valid=true;
@@ -2091,6 +2173,11 @@ export class PdfInkFlowView extends InkFlowView {
       this.contentEl.empty();
       this.contentEl.createDiv({cls:'pb-error',text:`无法打开 PDF 批注：${error instanceof Error?error.message:String(error)}`});
     }
+  }
+  override clear(){
+    this.lastSidecarData=undefined;
+    this.lazyPdfPages=false;
+    super.clear();
   }
 }
 

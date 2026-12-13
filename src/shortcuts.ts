@@ -1,7 +1,7 @@
 export const SHORTCUTS = [
   ['select-all','全选未锁定对象',['Mod+A']],['deselect','取消选择',['Escape','Mod+Shift+A']],
   ['undo','撤销',['Mod+Z']],['redo','重做',['Mod+Shift+Z','Mod+Y']],['save','保存',['Mod+S']],
-  ['copy','复制选区',['Mod+C']],['cut','剪切选区',['Mod+X']],['paste','粘贴选区',['Mod+V']],['duplicate','复制选区副本',['Mod+D']],['delete','删除选区（可撤销）',['Delete','Backspace']],
+  ['copy','复制选区',['Mod+C']],['cut','剪切选区',['Mod+X']],['paste-internal','粘贴 InkFlow 内部选区',['Mod+Shift+V']],['duplicate','复制选区副本',['Mod+D']],['delete','删除选区（可撤销）',['Delete','Backspace']],
   ['group','组合选区',['Mod+G']],['ungroup','取消组合',['Mod+Shift+G']],['lock','锁定或解锁选区',['Mod+L']],
   ['raise','上移一层',['Mod+]']],['lower','下移一层',['Mod+[']],['front','移到顶层',['Mod+Shift+]']],['back','移到底层',['Mod+Shift+[']],
   ['left','向左移动选区',['ArrowLeft','Shift+ArrowLeft']],['right','向右移动选区',['ArrowRight','Shift+ArrowRight']],['up','向上移动选区',['ArrowUp','Shift+ArrowUp']],['down','向下移动选区',['ArrowDown','Shift+ArrowDown']],
@@ -15,7 +15,7 @@ export const SHORTCUTS = [
   ['new-page','插入页面',['Mod+Shift+N']],['export-pdf','导出 PDF',['Mod+Shift+E']],['page-link','复制当前页链接',[]],
 ] as const;
 export type ShortcutAction=typeof SHORTCUTS[number][0];
-export const EDIT_ACTIONS=new Set<ShortcutAction>(['cut','paste','duplicate','delete','group','ungroup','lock','raise','lower','front','back','left','right','up','down','edit','transform','new-page']);
+export const EDIT_ACTIONS=new Set<ShortcutAction>(['cut','paste-internal','duplicate','delete','group','ungroup','lock','raise','lower','front','back','left','right','up','down','edit','transform','new-page']);
 export const SELECTION_ACTIONS=new Set<ShortcutAction>(['copy','cut','duplicate','delete','group','ungroup','lock','raise','lower','front','back','left','right','up','down','edit','transform']);
 export const shortcutHint=(action:ShortcutAction)=>SHORTCUTS.find(([id])=>id===action)?.[2][0]?.replace('Mod','Ctrl/Cmd');
 export function shortcutAction(e:Pick<KeyboardEvent,'key'|'code'|'ctrlKey'|'metaKey'|'shiftKey'|'altKey'|'isComposing'>):ShortcutAction|undefined{
@@ -24,7 +24,7 @@ export function shortcutAction(e:Pick<KeyboardEvent,'key'|'code'|'ctrlKey'|'meta
   // Physical punctuation codes keep shifted brackets and +/- usable on keyboards
   // where KeyboardEvent.key becomes a brace or plus sign.
   let key=e.key.length===1?e.key.toUpperCase():e.key;
-  if(e.code==='BracketLeft')key='[';else if(e.code==='BracketRight')key=']';else if(e.code==='Equal')key='=';else if(e.code==='Minus')key='-';
+  if(e.code==='BracketLeft')key='[';else if(e.code==='BracketRight')key=']';else if(e.code==='Equal')key='=';else if(e.code==='Minus')key='-';else if(e.code==='Digit0')key='0';
   const chord=`${mod?'Mod+':''}${e.shiftKey?'Shift+':''}${key}`;
   for(const [id,,keys] of SHORTCUTS)if((keys as readonly string[]).includes(chord))return id;
   if(mod&&(key==='+'||key==='=')&&(e.shiftKey||key==='+'))return 'zoom-in';

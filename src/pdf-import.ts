@@ -82,6 +82,32 @@ export function annotationItems(annotation:any,p:PDFPageProxy):Item[]{
   }
   return result.map(o=>({...o,pdfAnnotationId:annotation.id,pdfMarkup:{...o.pdfMarkup,subtype:o.pdfMarkup?.subtype??annotation.subtype,contents,author:annotation.titleObj?.str,subject:annotation.subject,lineEndings:annotation.lineEndings}}));
 }
+/**
+ * Builds lightweight page shells for very large PDFs. Page dimensions are
+ * read from the PDF, but text extraction, native annotation import and
+ * outline traversal are deferred so opening a 80 MB / hundreds-of-pages PDF
+ * does not block the UI. Native annotations stay visible as part of the PDF
+ * background and are preserved on export.
+ */
+export async function createPdfPageShells(pdf:PDFDocumentProxy,key:string,name:string):Promise<Page[]>{
+  const base=name.replace(/\.pdf$/i,''),pages:Page[]=[];
+  for(let i=0;i<pdf.numPages;i++){
+    const source=await pdf.getPage(i+1);
+    try{
+      const vp=source.getViewport({scale:1}),p=newPage('blank');
+      p.width=vp.width;p.height=vp.height;p.title=`${base} · ${i+1}`;
+      p.background={resource:key,page:i};p.pdfLinks=[];p.pdfAnnotationIds=[];
+      pages.push(p);
+    }finally{source.cleanup();}
+    if(i%50===49)await new Promise<void>(r=>setTimeout(r,0));
+  }
+  return pages;
+}
+export const LARGE_PDF_BYTES=24*1024*1024;
+export const LARGE_PDF_PAGES=250;
+export function shouldUsePdfShells(size:number,numPages:number):boolean{
+  return size>LARGE_PDF_BYTES||numPages>LARGE_PDF_PAGES;
+}
 export async function importPdfPages(pdf:PDFDocumentProxy,key:string,name:string,book:Notebook):Promise<Page[]>{
   const pages:Page[]=[],pending:{page:Page;link:NonNullable<Page['pdfLinks']>[number];dest:any}[]=[];
   let archive:AnnotationArchive|undefined;

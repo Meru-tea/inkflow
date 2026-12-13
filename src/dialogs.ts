@@ -15,7 +15,7 @@ export function popover(anchor:HTMLElement,build:(content:HTMLElement,close:()=>
   build(panel,close);position();observer=new ResizeObserver(position);observer.observe(panel);
   document.addEventListener('pointerdown',e=>{const target=e.target as HTMLElement,button=target.closest<HTMLElement>('button');if(!panel.contains(target)&&!anchor.contains(target)&&!(button&&sameAnchor(button)))close();},{capture:true,signal:events.signal});
   document.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();}},{capture:true,signal:events.signal});
-  window.addEventListener('resize',close,{signal:events.signal});panel.querySelector<HTMLElement>('input,button')?.focus({preventScroll:true});
+  window.addEventListener('resize',()=>{if(panel.contains(document.activeElement))position();else close();},{signal:events.signal});panel.querySelector<HTMLElement>('input,button')?.focus({preventScroll:true});
 }
 let lastToolAnchor:HTMLElement|null=null;
 export function rememberAnchor(anchor:HTMLElement|null){lastToolAnchor=anchor;if(!anchor)closePopover?.();}

@@ -17,7 +17,7 @@ for(const metaKey of[true,false]){
   await dispatch('g',{shiftKey:true});assert.equal(v.page.items[0].group,undefined);
   await dispatch('ArrowRight',{metaKey:false,ctrlKey:false,shiftKey:true});assert.equal(v.page.items[0].x,10);assert.equal(v.page.items[2].x,40);
   await dispatch('c');const clipboard=structuredClone(v.clipboard);await dispatch('d');assert.equal(v.page.items.length,5);assert.deepEqual(v.clipboard,clipboard);assert.equal(new Set(v.page.items.map(o=>o.id)).size,5);
-  await dispatch('x');assert.equal(v.page.items.length,3);assert.equal(v.clipboard.items.length,2);await dispatch('v');assert.equal(v.page.items.length,5);
+  await dispatch('x');assert.equal(v.page.items.length,3);assert.equal(v.clipboard.items.length,2);assert.equal((await dispatch('v')).handled,false);await dispatch('v',{shiftKey:true});assert.equal(v.page.items.length,5);
   await dispatch('l');assert(v.page.items.filter(o=>v.selection.has(o.id)).every(o=>o.locked));await dispatch('l');assert(v.page.items.filter(o=>v.selection.has(o.id)).every(o=>!o.locked));
   const before=structuredClone(v.book);v.page.locked=true;assert.equal((await dispatch('x')).handled,false);assert.deepEqual(v.page.items,before.pages[0].items);v.page.locked=false;
   document.activeElement=new Element(true);assert.equal((await dispatch('a',{target:document.activeElement})).handled,false);document.activeElement=root;

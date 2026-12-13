@@ -12,7 +12,7 @@ export interface Size { w: number; h: number; }
 export interface A4Tile { col: number; row: number; x: number; y: number; w: number; h: number; }
 
 export function clampInfiniteZoom(zoom: number): number {
-  if (!Number.isFinite(zoom) || zoom <= 0) return 1;
+  if (!Number.isFinite(zoom) || zoom <= 0) return INFINITE_MIN_ZOOM;
   return Math.max(INFINITE_MIN_ZOOM, Math.min(INFINITE_MAX_ZOOM, zoom));
 }
 

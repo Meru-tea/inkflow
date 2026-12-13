@@ -49,7 +49,7 @@ export function normalizeInfinitePaper(paper: Paper): InfinitePaper {
 export const NOTEBOOK_EXT = 'inkflow';
 export const LEGACY_NOTEBOOK_EXT = 'penbook';
 export const NOTEBOOK_EXTENSIONS: readonly string[] = [NOTEBOOK_EXT, LEGACY_NOTEBOOK_EXT];
-export const isNotebookExtension = (ext?: string): boolean => ext === NOTEBOOK_EXT || ext === LEGACY_NOTEBOOK_EXT;
+export const isNotebookExtension = (ext?: string): boolean => ext?.toLowerCase() === NOTEBOOK_EXT || ext?.toLowerCase() === LEGACY_NOTEBOOK_EXT;
 export const isNotebookPath = (path: string): boolean => /\.(inkflow|penbook)$/i.test(path);
 export interface Notebook {
   format: 'inkflow' | 'penbook'; version: 1; title: string; cover: string; tags: string[];
@@ -102,9 +102,19 @@ export function parseBook(text: string): Notebook {
   for (const p of b.pages) {
     if (!p.id || !Number.isFinite(p.width) || !Number.isFinite(p.height) || p.width < 10 || p.height < 10 || p.width > 10000 || p.height > 10000 || !Array.isArray(p.items)) throw new Error('页面数据不完整，原文件未被修改。');
     p.ocr ??= ''; p.pdfText ??= ''; p.tags ??= []; p.spacing ??= 28;
+    if(typeof p.title!=='string')p.title='';
+    if(typeof p.color!=='string'||!p.color)p.color='#ffffff';
+    if(!Number.isFinite(p.spacing)||p.spacing<4||p.spacing>400)p.spacing=28;
+    if(!['blank','ruled','grid','dots','cornell','music','planner','tasks','swot','kanban','finance'].includes(p.paper))p.paper='ruled';
     if(p.backgroundCrop){const c=p.backgroundCrop;if(![c.x,c.y,c.w,c.h].every(Number.isFinite)||c.x<0||c.y<0||c.w<=0||c.h<=0||c.x+c.w>1.000001||c.y+c.h>1.000001)throw new Error('PDF 裁切数据不完整，原文件未被修改。');}
     for (const o of p.items) {
       if (!['stroke','shape','text','image','link','table','sticky','tape'].includes(o.kind) || ![o.x,o.y,o.w,o.h,o.bw,o.bh,o.rotation].every(Number.isFinite) || o.bw <= 0 || o.bh <= 0) throw new Error('对象数据不完整，原文件未被修改。');
+      if(typeof o.color!=='string'||!o.color)o.color='#000000';
+      if(o.text!==undefined&&typeof o.text!=='string')o.text=typeof o.text==='number'||typeof o.text==='boolean'?String(o.text):'';
+      o.opacity=Number.isFinite(o.opacity)?Math.max(0,Math.min(1,o.opacity)):1;
+      if(o.fontSize!==undefined&&(!Number.isFinite(o.fontSize)||o.fontSize<=0))o.fontSize=16;
+      if(o.lineHeight!==undefined&&(!Number.isFinite(o.lineHeight)||o.lineHeight<=0))o.lineHeight=1.4;
+      if(o.width!==undefined&&(!Number.isFinite(o.width)||o.width<0))o.width=2;
       if (o.points && (!Array.isArray(o.points) || o.points.some((p: unknown) => !Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)))) throw new Error('笔迹数据不完整。');
       if(o.eraseMasks&&(!Array.isArray(o.eraseMasks)||o.eraseMasks.some((polygon:unknown)=>!Array.isArray(polygon)||polygon.some((ring:unknown)=>!Array.isArray(ring)||ring.some((p:unknown)=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite))))))throw new Error('擦除数据不完整。');
       if(o.frozenInk&&(!Array.isArray(o.frozenInk)||o.frozenInk.some((r:unknown)=>!Array.isArray(r)||r.some((p:unknown)=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite)))))throw new Error('笔迹轮廓数据不完整。');

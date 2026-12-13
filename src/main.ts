@@ -40,12 +40,18 @@ export default class InkFlowPlugin extends Plugin {
     this.register(installTooltips());
     const loaded=await this.loadData();
     this.settings={...DEFAULTS,...loaded};
-    this.settings.presetColors=[...new Set([...this.settings.presetColors,...this.settings.customColors])];this.settings.inkProfiles={...this.settings.inkProfiles};this.settings.colorHistory=[...this.settings.colorHistory];
+    const strings=(value:unknown)=>Array.isArray(value)?value.filter((v):v is string=>typeof v==='string'):[];
+    const customColors=strings(this.settings.customColors),presetColors=Array.isArray(loaded?.presetColors)?strings(loaded.presetColors):DEFAULTS.presetColors;
+    this.settings.customColors=customColors;
+    this.settings.presetColors=[...new Set([...presetColors,...customColors])];
+    this.settings.inkProfiles=this.settings.inkProfiles&&typeof this.settings.inkProfiles==='object'?{...this.settings.inkProfiles}:{};
+    this.settings.colorHistory=strings(this.settings.colorHistory);
     this.settings.penFavorites=normalizePenFavorites(this.settings.penFavorites);this.settings.gridSnap=Boolean(this.settings.gridSnap);
     if(!ALL_PENS.includes(this.settings.pen))this.settings.pen='fountain';
     if(!NORMAL_PENS.includes(this.settings.normalPen))this.settings.normalPen=NORMAL_PENS.includes(this.settings.pen as NormalPen)?(this.settings.pen as NormalPen):'fountain';
     this.settings.openPdfWithInkFlow=Boolean(loaded?.openPdfWithInkFlow??loaded?.openPdfWithPenbook??false);
-    this.settings.pdfAnnotationFolder=normalizePath(this.settings.pdfAnnotationFolder?.trim()||DEFAULT_SIDECAR_FOLDER);
+    const configuredFolder=this.settings.pdfAnnotationFolder;
+    this.settings.pdfAnnotationFolder=normalizePath(typeof configuredFolder==='string'&&configuredFolder.trim()?configuredFolder.trim():DEFAULT_SIDECAR_FOLDER);
     if(!['standard','high','ultra'].includes(this.settings.renderQuality??''))this.settings.renderQuality='high';
     await this.loadLibraryIndex();
     this.registerView(VIEW_TYPE,leaf=>new InkFlowView(leaf,this));this.registerExtensions([...NOTEBOOK_EXTENSIONS],VIEW_TYPE);
@@ -73,7 +79,9 @@ export default class InkFlowPlugin extends Plugin {
     this.app.workspace.onLayoutReady(()=>{for(const leaf of this.app.workspace.getLeavesOfType('pdf'))this.enhancePdfLeaf(leaf);});
     const handleProtocol=async(params:Record<string,string>)=>{
       if(params.vault&&params.vault!==this.app.vault.getName())return;
-      const file=this.app.vault.getAbstractFileByPath(normalizePath(params.file??''));if(!(file instanceof TFile)||!isNotebookExtension(file.extension))return;
+      const file=this.app.vault.getAbstractFileByPath(normalizePath(params.file??''));if(!(file instanceof TFile))return;
+      if(file.extension.toLowerCase()==='pdf'){await this.openPdfInInkFlow(file);return;}
+      if(!isNotebookExtension(file.extension.toLowerCase()))return;
       const leaf=this.app.workspace.getLeaf(false);await leaf.openFile(file);
       if(leaf.view instanceof InkFlowView){
         if(params.bookmark)leaf.view.goToBookmarkId(params.bookmark);
@@ -86,7 +94,7 @@ export default class InkFlowPlugin extends Plugin {
     this.embedManager.register(this);
     this.registerEvent(this.app.vault.on('modify',file=>{if(file instanceof TFile&&isNotebookExtension(file.extension))this.libraryIndex.invalidate(file.path);}));
     this.registerEvent(this.app.vault.on('delete',file=>{if(file instanceof TFile&&isNotebookExtension(file.extension))this.libraryIndex.invalidate(file.path);}));
-    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFile){if(isNotebookExtension(file.extension))this.libraryIndex.rename(oldPath,file.path);else if(isNotebookPath(oldPath))this.libraryIndex.invalidate(oldPath);if(file.extension==='pdf')void migratePdfSidecar(this.app,oldPath,file.path,this.settings.pdfAnnotationFolder);}}));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFile){if(isNotebookExtension(file.extension))this.libraryIndex.rename(oldPath,file.path);else if(isNotebookPath(oldPath))this.libraryIndex.invalidate(oldPath);if(file.extension.toLowerCase()==='pdf')void migratePdfSidecar(this.app,oldPath,file.path,this.settings.pdfAnnotationFolder);}}));
     this.addSettingTab(new InkFlowSettings(this));
   }
   onunload(){

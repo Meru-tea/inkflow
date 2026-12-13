@@ -46,17 +46,20 @@ export class PDFs {
       if(!this.worker){
         const workerUrl=URL.createObjectURL(new Blob([pdfWorkerSource],{type:'text/javascript'}));
         try{this.port=new Worker(workerUrl,{type:'module',name:'inkflow-pdf'});this.worker=pdfjs.PDFWorker.create({port:this.port});}catch(error){URL.revokeObjectURL(workerUrl);this.port?.terminate();throw error;}
-        void this.worker.promise.then(()=>URL.revokeObjectURL(workerUrl),()=>URL.revokeObjectURL(workerUrl));
+        const worker=this.worker;
+        void worker.promise.then(()=>URL.revokeObjectURL(workerUrl),()=>URL.revokeObjectURL(workerUrl));
+        void worker.promise.catch(()=>{if(this.worker===worker){this.worker=undefined;this.port?.terminate();this.port=undefined;}});
       }
-      const worker=this.worker;
+      const worker=this.worker,generation=this.generation;
       p=(async()=>{
         const bytes=await this.loadResourceBytes(r);
+        if(generation!==this.generation)throw new DOMException('Cancelled','AbortError');
         this.sizes.set(key,r.size??bytes.byteLength);
         return pdfjs.getDocument({worker,data:bytes,cMapUrl:this.asset('cmaps/'),cMapPacked:true,standardFontDataUrl:this.asset('standard_fonts/'),wasmUrl:this.asset('wasm/'),useWorkerFetch:false}).promise;
       })();
       this.docs.set(key,p);
       this.sizes.set(key,r.size??r.data.length*1.5);
-      void p.catch(()=>{if(this.docs.get(key)===p)this.docs.delete(key);});
+      void p.catch(()=>{if(this.docs.get(key)===p){this.docs.delete(key);this.sizes.delete(key);}});
     }
     this.docs.delete(key);this.docs.set(key,p);return p;
   }
@@ -76,7 +79,7 @@ export class PDFs {
     const cached=this.backgrounds.get(key);if(cached){if(signal?.aborted)throw new DOMException('Cancelled','AbortError');const ctx=canvas.getContext('2d')!;ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(cached,0,0);return;}
     await this.queue.run(async()=>{
       if(generation!==this.generation)throw new DOMException('Cancelled','AbortError');
-      const reused=this.backgrounds.get(key);if(reused){canvas.getContext('2d')!.drawImage(reused,0,0);return;}
+      const reused=this.backgrounds.get(key);if(reused){const ctx=canvas.getContext('2d')!;ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(reused,0,0);return;}
       await this.renderBackground(canvas,page,book,renderer,scale,signal);
       if(generation!==this.generation||signal?.aborted)return;
       const bytes=canvas.width*canvas.height*4;
@@ -116,11 +119,11 @@ export class PDFs {
     const native=new Map<Page,PDFPage>(),nativeAnnotations=new NativeAnnotations(out,{...book,pages}),keys=new Set([...pages.filter(p=>mode!=='ink'&&p.background&&book.resources[p.background.resource]?.type==='pdf').map(p=>p.background!.resource),...pages.flatMap(p=>mode==='background'?[]:p.items.flatMap(o=>o.pdfNative?[o.pdfNative.resource]:[]))]);
     for(const key of keys){
       const resource=book.resources[key];
-      const source=await PDFDocument.load(await this.loadResourceBytes(resource)),requested=pages.filter(p=>mode!=='ink'&&p.background?.resource===key),indices=[...new Set(requested.map(p=>p.background!.page??0))],copied=await out.copyPages(source,indices);nativeAnnotations.prepare(key,source);
+      const source=await PDFDocument.load(await this.loadResourceBytes(resource),{ignoreEncryption:true}),requested=pages.filter(p=>mode!=='ink'&&p.background?.resource===key),indices=[...new Set(requested.map(p=>p.background!.page??0))],copied=await out.copyPages(source,indices);nativeAnnotations.prepare(key,source);
       for(const page of requested){
         const index=page.background!.page??0,base=copied[indices.indexOf(index)],node=base.node.clone(out.context),target=PDFPage.of(node,out.context.register(node),out);target.setRotation(degrees((target.getRotation().angle+(page.backgroundRotation??0))%360));applyPdfCrop(target,page);
         const originals=source.getPage(index).node.Annots()?.asArray()??[],annotations=base.node.Annots()?.asArray()??[],ids=new Set(page.pdfAnnotationIds),keep:PDFRef[]=[],aliases=new Map<string,PDFRef>();
-        annotations.forEach((ref,i)=>{const original=originals[i],originalDict=source.context.lookup(original),parent=originalDict instanceof PDFDict&&originalDict.get(PDFName.of('Parent'));if(original instanceof PDFRef&&ids.has(`${original.objectNumber}R${original.generationNumber||''}`)||originalDict instanceof PDFDict&&originalDict.get(PDFName.of('Subtype'))===PDFName.of('Popup')&&parent instanceof PDFRef&&ids.has(`${parent.objectNumber}R${parent.generationNumber||''}`)||page.pdfLinks&&originalDict instanceof PDFDict&&originalDict.get(PDFName.of('Subtype'))===PDFName.of('Link'))return;const copiedDict=out.context.lookup(ref);if(copiedDict instanceof PDFDict){const dictionary=copiedDict.clone(out.context);dictionary.set(PDFName.of('P'),target.ref);const registered=out.context.register(dictionary);aliases.set(ref.toString(),registered);keep.push(registered);}});
+        annotations.forEach((ref,i)=>{const original=originals[i],originalDict=source.context.lookup(original),parent=originalDict instanceof PDFDict&&originalDict.get(PDFName.of('Parent'));if(original instanceof PDFRef&&ids.has(`${original.objectNumber}R${original.generationNumber||''}`)||originalDict instanceof PDFDict&&originalDict.get(PDFName.of('Subtype'))===PDFName.of('Popup')&&parent instanceof PDFRef&&ids.has(`${parent.objectNumber}R${parent.generationNumber||''}`)||page.pdfLinks?.length&&originalDict instanceof PDFDict&&originalDict.get(PDFName.of('Subtype'))===PDFName.of('Link'))return;const copiedDict=out.context.lookup(ref);if(copiedDict instanceof PDFDict){const dictionary=copiedDict.clone(out.context);dictionary.set(PDFName.of('P'),target.ref);const registered=out.context.register(dictionary);aliases.set(ref.toString(),registered);keep.push(registered);}});
         for(const ref of keep){const d=out.context.lookup(ref,PDFDict);for(const key of['Parent','Popup','IRT']){const old=d.get(PDFName.of(key)),replacement=old&&aliases.get(old.toString());if(replacement)d.set(PDFName.of(key),replacement);}}
         node.set(PDFName.of('Annots'),out.context.obj(keep));native.set(page,target);
       }

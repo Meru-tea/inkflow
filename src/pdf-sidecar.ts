@@ -99,9 +99,16 @@ export async function migratePdfSidecar(app: App, oldPdfPath: string, newPdfPath
       }
     }
     book.title = newName.replace(/\.pdf$/i, '') || book.title;
-    book.modified = new Date().toISOString();
+    const target = sidecarPathForPdf(newNorm, folder);
+    const hadTarget = await app.vault.adapter.exists(target);
+    if (hadTarget) {
+      try {
+        const newer: Notebook = parseBook(await app.vault.adapter.read(target));
+        if (new Date(newer.modified).getTime() >= new Date(book.modified).getTime()) return true;
+      } catch { /* Corrupt target: replace it with the valid old sidecar. */ }
+    }
     const newSidecar = await writePdfSidecar(app, newNorm, JSON.stringify(book), folder);
-    if (newSidecar !== oldSidecar && (await app.vault.adapter.exists(oldSidecar))) {
+    if (!hadTarget && newSidecar !== oldSidecar && (await app.vault.adapter.exists(oldSidecar))) {
       await app.vault.adapter.remove(oldSidecar);
     }
     return true;

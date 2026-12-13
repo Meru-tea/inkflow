@@ -532,7 +532,7 @@ export function updateBoundConnectors(items: Item[], movedIds: Set<string>): str
   const updated: string[] = [];
 
   for (const o of items) {
-    if (o.kind !== 'shape' || (o.shape !== 'line' && o.shape !== 'arrow')) continue;
+    if (o.locked || o.kind !== 'shape' || (o.shape !== 'line' && o.shape !== 'arrow')) continue;
     const conn = o as ConnectorItem;
     const startHitMoved = Boolean(conn.startBinding && movedIds.has(conn.startBinding.itemId));
     const endHitMoved = Boolean(conn.endBinding && movedIds.has(conn.endBinding.itemId));
