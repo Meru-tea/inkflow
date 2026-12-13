@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1
+
+- **Large PDF Quick Open**: PDFs larger than 24 MB or 250 pages now open with lightweight page shells instead of eagerly importing every page's text, native annotations, previews and outline. Very large PDFs default to single-page layout, and sidebar thumbnails allocate their canvas only when visible. Existing native annotations remain visible as PDF background and are preserved on export/write-back.
+- **Input and Touch Fixes**: The selection interaction canvas is limited to the page plus a small margin (no longer steals pointers from other pages and keeps `touch-action:none`); undo/redo/clear commit the inline text editor first; a new pen stroke can supersede an eraser still finalizing; `pointercancel`/`lostpointercapture` commit moved pen/shape/tape/lasso gestures. Mobile keyboard resize no longer closes popovers, and sidebar search no longer rebuilds during IME composition.
+- **Clipboard Separation**: `Ctrl/Cmd+V` is left to the native system clipboard; internal selection paste is `Ctrl/Cmd+Shift+V` (and the toolbar button), fixing internal clipboard hijacking. Copy/paste and page copies now remap connector bindings.
+- **PDF Reliability**: Sidecar writes read-before-write and preserve external changes as `.sync-conflict-*.inkflow`; PDF rename updates open notebook resources and no longer overwrites a newer migrated sidecar; `obsidian://inkflow` PDF links open the annotation view; permission-encrypted PDFs can be exported with `ignoreEncryption`; write-back preserves book/page metadata; native links are preserved when no link map was imported; failed PDF workers reset.
+- **Robustness**: Settings and `parseBook` sanitize malformed arrays/text/color/opacity/fontSize/page fields; save failures stop auto-retrying until the next edit; locked pages block toolbar paste; locked connectors are not rewritten; `Mod+Shift+0` fit-width and zero-distance pinch zoom are fixed.
+- **Compatibility**: Notebook extension checks are case-insensitive; `.inkflow` and legacy `.penbook` files, links, embeds and sidecars remain supported.
+
 ## 0.6.0
 
 - **Rebrand to InkFlow (Independent Repository)**:

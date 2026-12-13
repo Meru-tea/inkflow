@@ -8,7 +8,7 @@ const root=resolve('release'),plugin=resolve(root,'inkflow'),manifest=JSON.parse
 assert.equal(manifest.version,pkg.version);
 const allowed=new Set(['main.js','manifest.json','styles.css','LICENSE','THIRD_PARTY_NOTICES.md','licenses','cmaps','standard_fonts','wasm']);
 for(const entry of await readdir(plugin)){assert.ok(allowed.has(entry),`Unexpected release file: ${entry}`);}
-for(const required of allowed){assert.ok((await stat(resolve(plugin,required))).size>0,`Empty release entry: ${required}`);}
+for(const required of allowed){const info=await stat(resolve(plugin,required));assert.ok(info.isDirectory()?(await readdir(resolve(plugin,required))).length>0:info.size>0,`Empty release entry: ${required}`);}
 const archive=execFileSync('zip',['-qr','-','inkflow'],{cwd:root,maxBuffer:64*1024*1024});await writeFile(resolve(root,'inkflow.zip'),archive);
 execFileSync('unzip',['-tq',resolve(root,'inkflow.zip')],{stdio:'pipe'});
 const entries=execFileSync('unzip',['-Z1',resolve(root,'inkflow.zip')],{encoding:'utf8'}).trim().split('\n');
