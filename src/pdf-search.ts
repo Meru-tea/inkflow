@@ -13,7 +13,7 @@ export type PdfSearchMatch = {
   text: string;
 };
 
-export type TextRun = { str: string; x: number; y: number; w: number; h: number };
+export type TextRun = { str: string; x: number; y: number; w: number; h: number; vertical?: boolean; reverse?: boolean };
 
 export interface PdfSearchViewport {
   width: number;
@@ -26,12 +26,14 @@ export interface PdfSearchControllerOptions {
   stage?: HTMLElement;
   getBook: () => Notebook;
   getPdfs: () => PDFs;
+  showResolved?: () => boolean;
   onChange?: (matches: readonly PdfSearchMatch[], activeIndex: number) => void;
   onNavigate?: (match: PdfSearchMatch, activeIndex: number) => void;
   onClose?: () => void;
 }
 
 const DEFAULT_CROP = { x: 0, y: 0, w: 1, h: 1 };
+const MAX_RUN_CACHE_PAGES = 120;
 const SEARCHABLE_ITEM_KINDS = new Set<Item['kind']>(['text', 'sticky', 'link', 'shape', 'table']);
 
 function buildSnippet(text: string, start: number, end: number, contextChars = 28): string {
@@ -64,14 +66,19 @@ function findOffsets(haystack: string, query: string, caseSensitive: boolean): A
 export function extractPageTextRuns(
   textItems: readonly any[],
   vp: PdfSearchViewport,
-  page: Pick<Page, 'width' | 'height' | 'backgroundCrop'>,
+  page: Pick<Page, 'width' | 'height' | 'backgroundCrop' | 'backgroundMargins'>,
 ): TextRun[] {
   const m = vp.transform;
   if (!Array.isArray(m) || m.length < 6 || vp.width <= 0 || vp.height <= 0) return [];
   const crop = page.backgroundCrop ?? DEFAULT_CROP;
   if (crop.w <= 0 || crop.h <= 0) return [];
-  const scaleX = page.width / (vp.width * crop.w);
-  const scaleY = page.height / (vp.height * crop.h);
+  const margins = page.backgroundMargins;
+  const contentX = margins?.left ?? 0;
+  const contentY = margins?.top ?? 0;
+  const contentW = Math.max(10, page.width - contentX - (margins?.right ?? 0));
+  const contentH = Math.max(10, page.height - contentY - (margins?.bottom ?? 0));
+  const scaleX = contentW / (vp.width * crop.w);
+  const scaleY = contentH / (vp.height * crop.h);
   const runs: TextRun[] = [];
 
   for (const t of textItems) {
@@ -125,13 +132,18 @@ export function extractPageTextRuns(
       if (vyPt > maxY) maxY = vyPt;
     }
 
-    const x = (minX - crop.x * vp.width) * scaleX;
-    const y = (minY - crop.y * vp.height) * scaleY;
+    const advDx = (m[0] * ux + m[2] * uy) * scaleX;
+    const advDy = (m[1] * ux + m[3] * uy) * scaleY;
+    const vertical = Math.abs(advDy) > Math.abs(advDx);
+    const reverse = vertical ? advDy < 0 : advDx < 0;
+
+    const x = (minX - crop.x * vp.width) * scaleX + contentX;
+    const y = (minY - crop.y * vp.height) * scaleY + contentY;
     const w = (maxX - minX) * scaleX;
     const h = (maxY - minY) * scaleY;
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) continue;
-    if (page.backgroundCrop && (x + w <= 0 || x >= page.width || y + h <= 0 || y >= page.height)) continue;
-    runs.push({ str: t.str, x, y, w, h });
+    if (page.backgroundCrop && (x + w <= contentX || x >= contentX + contentW || y + h <= contentY || y >= contentY + contentH)) continue;
+    runs.push({ str: t.str, x, y, w, h, ...(vertical ? { vertical: true } : {}), ...(reverse ? { reverse: true } : {}) });
   }
   return runs;
 }
@@ -191,12 +203,23 @@ export function findMatchesInRuns(
       const f0 = localStart / len;
       const f1 = localEnd / len;
       if (seg.run.w > 0 && seg.run.h > 0) {
-        rects.push({
-          x: seg.run.x + seg.run.w * f0,
-          y: seg.run.y,
-          w: Math.max(0.5, seg.run.w * (f1 - f0)),
-          h: seg.run.h,
-        });
+        if (seg.run.vertical) {
+          const yStart = seg.run.reverse ? 1 - f1 : f0;
+          rects.push({
+            x: seg.run.x,
+            y: seg.run.y + seg.run.h * yStart,
+            w: seg.run.w,
+            h: Math.max(0.5, seg.run.h * (f1 - f0)),
+          });
+        } else {
+          const xStart = seg.run.reverse ? 1 - f1 : f0;
+          rects.push({
+            x: seg.run.x + seg.run.w * xStart,
+            y: seg.run.y,
+            w: Math.max(0.5, seg.run.w * (f1 - f0)),
+            h: seg.run.h,
+          });
+        }
       }
     }
     if (!rects.length) continue;
@@ -221,12 +244,14 @@ export function findItemTextMatches(
   pageIndex: number,
   pageId: string,
   caseSensitive = false,
+  showResolved = true,
 ): PdfSearchMatch[] {
   if (!items.length || !query || !query.trim()) return [];
   const matches: PdfSearchMatch[] = [];
 
   for (const o of items) {
     if (!SEARCHABLE_ITEM_KINDS.has(o.kind)) continue;
+    if (o.resolved && !showResolved) continue;
     const box = itemAABB(o, 0);
     if (o.kind === 'table') {
       for (const row of o.cells ?? []) {
@@ -340,6 +365,24 @@ export class PdfSearchController {
   private nextBtn?: HTMLButtonElement;
 
   constructor(private options: PdfSearchControllerOptions) {}
+
+  private getCachedRuns(key: string): TextRun[] | undefined {
+    const runs = this.runCache.get(key);
+    if (!runs) return undefined;
+    this.runCache.delete(key);
+    this.runCache.set(key, runs);
+    return runs;
+  }
+
+  private setCachedRuns(key: string, runs: TextRun[]): void {
+    this.runCache.delete(key);
+    this.runCache.set(key, runs);
+    while (this.runCache.size > MAX_RUN_CACHE_PAGES) {
+      const oldest = this.runCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.runCache.delete(oldest);
+    }
+  }
 
   isOpen(): boolean {
     return this.opened;
@@ -483,6 +526,7 @@ export class PdfSearchController {
     const book = this.options.getBook();
     const pdfs = this.options.getPdfs();
     const caseSensitive = this.caseSensitive;
+    const showResolved = this.options.showResolved ? this.options.showResolved() : true;
 
     this.matches = [];
     this.activeIndex = -1;
@@ -497,7 +541,7 @@ export class PdfSearchController {
       const bg = page.background;
       if (bg && book.resources[bg.resource]?.type === 'pdf') {
         const cacheKey = pageRunCacheKey(page);
-        let runs = this.runCache.get(cacheKey);
+        let runs = this.getCachedRuns(cacheKey);
         if (!runs) {
           try {
             runs = await pdfs.withDocument(bg.resource, book, async pdf => {
@@ -516,13 +560,13 @@ export class PdfSearchController {
               }
             });
             if (!signal.aborted && !this.destroyed && epoch === this.searchEpoch) {
-              this.runCache.set(cacheKey, runs);
+              this.setCachedRuns(cacheKey, runs);
             }
           } catch (error) {
             if (error instanceof Error && ['AbortError', 'RenderingCancelledException'].includes(error.name)) {
               return this.matches;
             }
-            console.warn('Penbook PDF search failed on page', i, error);
+            console.warn('InkFlow PDF search failed on page', i, error);
             runs = [];
           }
         }
@@ -532,7 +576,7 @@ export class PdfSearchController {
         }
       }
 
-      pageHits.push(...findItemTextMatches(page.items, query, i, page.id, caseSensitive));
+      pageHits.push(...findItemTextMatches(page.items, query, i, page.id, caseSensitive, showResolved));
 
       if (pageHits.length) {
         const hadNone = this.activeIndex < 0;
@@ -597,9 +641,12 @@ export class PdfSearchController {
     input.placeholder = '搜索 PDF 与笔记文本…';
     input.setAttribute('aria-label', '搜索 PDF 与笔记文本');
     input.value = this.query;
-    input.addEventListener('input', () => this.scheduleInputSearch());
+    let composing = false;
+    input.addEventListener('compositionstart', () => { composing = true; });
+    input.addEventListener('compositionend', () => { composing = false; this.scheduleInputSearch(); });
+    input.addEventListener('input', () => { if (!composing) this.scheduleInputSearch(); });
     input.addEventListener('keydown', e => {
-      if (e.isComposing) return;
+      if (composing || e.isComposing) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();

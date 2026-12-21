@@ -68,6 +68,23 @@ export async function readPdfSidecar(app: App, pdfPath: string, folder?: string)
   return null;
 }
 
+export async function hasPdfSidecar(app: App, pdfPath: string, folder?: string): Promise<boolean> {
+  for (const path of candidateSidecarPaths(pdfPath, folder)) {
+    if (await app.vault.adapter.exists(path)) return true;
+  }
+  return false;
+}
+
+export async function removePdfSidecar(app: App, pdfPath: string, folder?: string, keepPath?: string): Promise<void> {
+  const keepNorm = keepPath ? normalizePath(keepPath) : undefined;
+  for (const path of candidateSidecarPaths(pdfPath, folder)) {
+    if (keepNorm && normalizePath(path) === keepNorm) continue;
+    if (await app.vault.adapter.exists(path)) {
+      await app.vault.adapter.remove(path);
+    }
+  }
+}
+
 export async function writePdfSidecar(app: App, pdfPath: string, data: string, folder?: string): Promise<string> {
   const dir = sanitizeFolder(folder);
   await ensureAdapterFolder(app, dir);

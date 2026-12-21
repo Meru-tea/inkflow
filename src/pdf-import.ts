@@ -101,7 +101,52 @@ export async function createPdfPageShells(pdf:PDFDocumentProxy,key:string,name:s
     }finally{source.cleanup();}
     if(i%50===49)await new Promise<void>(r=>setTimeout(r,0));
   }
+  try{
+    const outline=await pdf.getOutline();
+    if(outline?.length){
+      const visit=async(nodes:any[],level=0)=>{
+        for(const node of nodes){
+          const index=await destinationPage(pdf,node.dest),p=index===undefined?undefined:pages[index];
+          if(p){p.bookmark=true;(p.pdfBookmarks??=[]).push({title:node.title,level});p.outline??=node.title;}
+          if(node.items?.length)await visit(node.items,level+1);
+        }
+      };
+      await visit(outline);
+    }
+  }catch{/* Outline is optional metadata; keep shells usable on malformed outlines. */}
   return pages;
+}
+
+/** Lazily load native PDF link annotations for a single visible shell page. */
+export async function loadPdfPageLinks(pdf:PDFDocumentProxy,page:Page,allPages:Page[]):Promise<NonNullable<Page['pdfLinks']>>{
+  if(!page.background)return[];
+  const source=await pdf.getPage((page.background.page??0)+1);
+  try{
+    const vp=source.getViewport({scale:1,rotation:(source.rotate+(page.backgroundRotation??0))%360});
+    const crop=page.backgroundCrop??{x:0,y:0,w:1,h:1};
+    const m=page.backgroundMargins??{left:0,right:0,top:0,bottom:0};
+    const contentW=Math.max(10,page.width-m.left-m.right),contentH=Math.max(10,page.height-m.top-m.bottom);
+    const sx=contentW/(vp.width*crop.w),sy=contentH/(vp.height*crop.h);
+    const links:NonNullable<Page['pdfLinks']>=[];
+    for(const a of await source.getAnnotations()){
+      if((a.annotationFlags&35)||a.annotationType!==2||!Array.isArray(a.rect)||a.rect.length<4)continue;
+      const [x1,y1]=vp.convertToViewportPoint(a.rect[0],a.rect[1]),[x2,y2]=vp.convertToViewportPoint(a.rect[2],a.rect[3]);
+      const lx=(Math.min(x1,x2)-crop.x*vp.width)*sx+m.left,ly=(Math.min(y1,y2)-crop.y*vp.height)*sy+m.top;
+      const lw=Math.abs(x2-x1)*sx,lh=Math.abs(y2-y1)*sy;
+      const url=linkUrl(a);
+      let targetPage:string|undefined;
+      if(a.dest){
+        const idx=await destinationPage(pdf,a.dest);
+        if(idx!==undefined){
+          const target=allPages.find(p=>p.background?.resource===page.background?.resource&&(p.background?.page??0)===idx)??allPages[idx];
+          targetPage=target?.id;
+        }
+      }
+      if(url||targetPage)links.push({x:lx,y:ly,w:lw,h:lh,url,page:targetPage});
+    }
+    page.pdfLinks=links;
+    return links;
+  }finally{source.cleanup();}
 }
 export const LARGE_PDF_BYTES=24*1024*1024;
 export const LARGE_PDF_PAGES=250;

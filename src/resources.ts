@@ -29,3 +29,41 @@ export class RenderQueue{
     finally{const next=this.waiting.shift();if(next)next();else this.running--;}
   }
 }
+
+/** Collect all resource keys referenced by a page list. */
+export function collectReferencedResources(
+  pages: readonly { background?: { resource: string }; items: readonly { resource?: string; pdfNative?: { resource: string } }[] }[],
+  into: Set<string>,
+): void {
+  for (const page of pages) {
+    if (page.background?.resource) into.add(page.background.resource);
+    for (const item of page.items) {
+      if (item.resource) into.add(item.resource);
+      if (item.pdfNative?.resource) into.add(item.pdfNative.resource);
+    }
+  }
+}
+
+/** Remove resources not referenced by current pages or retained undo/redo snapshots. */
+export function pruneUnusedResources(
+  book: { pages: readonly { background?: { resource: string }; items: readonly { resource?: string; pdfNative?: { resource: string } }[] }[]; resources: Record<string, { data?: string; size?: number }> },
+  retainedSnapshots: readonly { pages: readonly { background?: { resource: string }; items: readonly { resource?: string; pdfNative?: { resource: string } }[] }[] }[] = [],
+): { removed: number; freedBytes: number } {
+  const keys = Object.keys(book.resources);
+  if (!keys.length) return { removed: 0, freedBytes: 0 };
+  const referenced = new Set<string>();
+  collectReferencedResources(book.pages, referenced);
+  for (const snap of retainedSnapshots) {
+    collectReferencedResources(snap.pages, referenced);
+  }
+  let removed = 0;
+  let freedBytes = 0;
+  for (const key of keys) {
+    if (referenced.has(key)) continue;
+    const res = book.resources[key];
+    freedBytes += res?.data ? res.data.length : (res?.size ?? 0);
+    delete book.resources[key];
+    removed++;
+  }
+  return { removed, freedBytes };
+}

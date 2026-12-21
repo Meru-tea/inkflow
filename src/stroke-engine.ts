@@ -1,10 +1,11 @@
-import { Point } from './model';
+import { Pen, Point } from './model';
 
 export interface StrokeOutlineOptions {
   size: number;
   thinning: number;
   flatness?: number;
   stability?: number;
+  pen?: Pen;
 }
 
 interface SpinePoint {
@@ -238,8 +239,19 @@ export function buildStrokeOutline(
 ): number[][] {
   if (!points.length) return [];
   const size = Math.max(0.5, options.size || 3);
-  const thinning = clamp(options.thinning ?? 0, 0, 1);
-  const squeeze = clamp(1 - (options.flatness ?? 0) / 160, 0.25, 1);
+  const pen = options.pen;
+  const thinning = clamp(
+    pen === 'ballpoint' || pen === 'highlighter'
+      ? 0
+      : pen === 'brush'
+        ? Math.min(1, (options.thinning ?? 0.5) * 1.28)
+        : (options.thinning ?? 0),
+    0,
+    1,
+  );
+  // Fountain pen gets a subtle calligraphy flatness even at 0 flatness for crisp nib contrast.
+  const effectiveFlatness = pen === 'fountain' ? Math.max(options.flatness ?? 0, 18) : (options.flatness ?? 0);
+  const squeeze = clamp(1 - effectiveFlatness / 160, 0.25, 1);
   const stability = options.stability ?? 0;
 
   const clean = dedupeInput(points, squeeze);
@@ -256,22 +268,53 @@ export function buildStrokeOutline(
   const pressures = smoothPressure(spine);
   const m = spine.length;
   const dirs: [number, number][] = [];
+  const cumLen = new Array<number>(m).fill(0);
   for (let i = 0; i < m - 1; i++) {
     const dx = spine[i + 1].x - spine[i].x;
     const dy = spine[i + 1].y - spine[i].y;
     const len = Math.hypot(dx, dy);
+    cumLen[i + 1] = cumLen[i] + len;
     if (len > EPS) {
       dirs.push([dx / len, dy / len]);
     } else {
       dirs.push(dirs.length ? dirs[dirs.length - 1] : [1, 0]);
     }
   }
+  const totalLen = cumLen[m - 1] || 1;
+
+  // Deterministic pen-specific radius modulation:
+  // - fountain: subtle velocity thinning + nib angle contrast (~35deg)
+  // - brush: dynamic start/end taper for expressive brush strokes
+  // - pencil: subtle deterministic micro-roughness along the stroke edge
+  const radii = new Array<number>(m);
+  const nibCos = Math.cos(0.61); // ~35 degrees
+  const nibSin = Math.sin(0.61);
+  for (let i = 0; i < m; i++) {
+    let r = pointRadius(size, thinning, pressures[i]);
+    if (pen === 'fountain') {
+      const d = dirs[Math.min(i, m - 2)];
+      const angleFactor = 0.78 + 0.32 * Math.abs(d[0] * nibSin - d[1] * nibCos);
+      const segLen = i > 0 ? cumLen[i] - cumLen[i - 1] : (m > 1 ? cumLen[1] : 0);
+      const velFactor = clamp(1.06 - (segLen / Math.max(4, size * 2.5)) * 0.16, 0.82, 1.08);
+      r = Math.max(0.18, r * angleFactor * velFactor);
+    } else if (pen === 'brush') {
+      const t = cumLen[i] / totalLen;
+      const taperIn = t < 0.12 ? 0.35 + 0.65 * (t / 0.12) : 1;
+      const taperOut = t > 0.82 ? 0.25 + 0.75 * ((1 - t) / 0.18) : 1;
+      r = Math.max(0.15, r * Math.min(taperIn, taperOut) * 1.12);
+    } else if (pen === 'pencil') {
+      const seed = Math.sin(spine[i].x * 12.9898 + spine[i].y * 78.233 + i * 1.7) * 43758.5453;
+      const grain = 0.84 + (seed - Math.floor(seed)) * 0.28;
+      r = Math.max(0.18, r * grain);
+    }
+    radii[i] = r;
+  }
 
   const left: number[][] = [];
   const right: number[][] = [];
 
   // Start vertex (i = 0)
-  const r0 = pointRadius(size, thinning, pressures[0]);
+  const r0 = radii[0];
   const [d0x, d0y] = dirs[0];
   const l0x = d0y;
   const l0y = -d0x;
@@ -281,7 +324,7 @@ export function buildStrokeOutline(
   // Interior vertices
   for (let i = 1; i < m - 1; i++) {
     const pt = spine[i];
-    const r = pointRadius(size, thinning, pressures[i]);
+    const r = radii[i];
     const [ax, ay] = dirs[i - 1];
     const [bx, by] = dirs[i];
     const cosA = clamp(ax * bx + ay * by, -1, 1);
@@ -334,7 +377,7 @@ export function buildStrokeOutline(
   }
 
   // End vertex (i = m - 1)
-  const rEnd = pointRadius(size, thinning, pressures[m - 1]);
+  const rEnd = radii[m - 1];
   const [dex, dey] = dirs[m - 2];
   const lex = dey;
   const ley = -dex;

@@ -32,9 +32,9 @@ export function colorControl(parent:HTMLElement,value:string,change:(color:strin
   const hue=picker.createEl('input',{cls:'pb-hue',attr:{type:'range',min:'0',max:'360',step:'1','aria-label':'色相'}});
   const row=picker.createDiv('pb-color-value'),sample=row.createDiv('pb-color-preview'),hex=row.createEl('input',{attr:{type:'text','aria-label':'十六进制颜色',value}});
   let h=0,s=1,v=1;
-  const read=(color:string)=>{const n=parseInt(color.slice(1),16),r=(n>>16&255)/255,g=(n>>8&255)/255,b=(n&255)/255,max=Math.max(r,g,b),min=Math.min(r,g,b),d=max-min;v=max;s=max?d/max:0;h=d?60*(max===r?((g-b)/d+6)%6:max===g?(b-r)/d+2:(r-g)/d+4):0;hue.value=String(h);};
+  const read=(color:string)=>{const raw=(color??'').trim();const expanded=/^#[0-9a-f]{3}$/i.test(raw)?`#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`:/^#[0-9a-f]{6}$/i.test(raw)?raw:'#000000';const n=parseInt(expanded.slice(1),16),r=(n>>16&255)/255,g=(n>>8&255)/255,b=(n&255)/255,max=Math.max(r,g,b),min=Math.min(r,g,b),d=max-min;v=max;s=max?d/max:0;h=d?60*(max===r?((g-b)/d+6)%6:max===g?(b-r)/d+2:(r-g)/d+4):0;hue.value=String(h);};
   const update=()=>{const c=v*s,x=c*(1-Math.abs((h/60)%2-1)),m=v-c;const rgb=h<60?[c,x,0]:h<120?[x,c,0]:h<180?[0,c,x]:h<240?[0,x,c]:h<300?[x,0,c]:[c,0,x];const color='#'+rgb.map(n=>Math.round((n+m)*255).toString(16).padStart(2,'0')).join('');plane.style.backgroundColor=`hsl(${h} 100% 50%)`;handle.style.left=`${s*100}%`;handle.style.top=`${(1-v)*100}%`;sample.style.background=color;hex.value=color;plane.setAttribute('aria-valuetext',color);change(color);};
-  hue.oninput=()=>{h=Number(hue.value);update();};hex.onchange=()=>{if(/^#[0-9a-f]{6}$/i.test(hex.value)){read(hex.value);update();}else update();};
+  hue.oninput=()=>{h=Number(hue.value);update();};hex.onchange=()=>{if(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex.value.trim())){read(hex.value);update();}else update();};
   const point=(e:PointerEvent)=>{const r=plane.getBoundingClientRect();s=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));v=1-Math.max(0,Math.min(1,(e.clientY-r.top)/r.height));update();};
   plane.onpointerdown=e=>{e.preventDefault();plane.setPointerCapture(e.pointerId);point(e);};plane.onpointermove=e=>{if(plane.hasPointerCapture(e.pointerId))point(e);};
   plane.onkeydown=e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();s=Math.max(0,Math.min(1,s+(e.key==='ArrowRight'?.02:e.key==='ArrowLeft'?-.02:0)));v=Math.max(0,Math.min(1,v+(e.key==='ArrowUp'?.02:e.key==='ArrowDown'?-.02:0)));update();};read(value);update();
@@ -126,12 +126,13 @@ export function editTable(app:App,table:Item,cell?:[number,number]):Promise<Pick
       onOpen(){
         this.titleEl.setText('编辑表格');this.modalEl.addClass('pb-table-dialog');
         const controls=this.contentEl.createDiv(),grid=this.contentEl.createDiv('pb-table-grid');
+        let initialFocusCell=cell;
         const draw=()=>{
           grid.empty();const tbody=grid.createEl('table').createEl('tbody');
           for(let r=0;r<this.rows;r++){const tr=tbody.createEl('tr');for(let c=0;c<this.columns;c++){
             const input=tr.createEl('td').createEl('textarea',{attr:{'aria-label':`第 ${r+1} 行，第 ${c+1} 列`,rows:'2'}});input.value=this.cells[r]?.[c]??'';
             input.oninput=()=>{this.cells[r]??=[];this.cells[r][c]=input.value;};
-            if(cell?.[0]===r&&cell?.[1]===c)requestAnimationFrame(()=>input.focus());
+            if(initialFocusCell?.[0]===r&&initialFocusCell?.[1]===c){initialFocusCell=undefined;requestAnimationFrame(()=>input.focus());}
           }}
         };
         for(const [key,label,max]of [['rows','行数',50],['columns','列数',30]]as const)new Setting(controls).setName(label).addText(t=>{t.inputEl.type='number';t.inputEl.min='1';t.inputEl.max=String(max);t.setValue(String(this[key])).onChange(v=>{const n=Number(v);if(Number.isInteger(n)&&n>=1&&n<=max){this[key]=n;draw();}});});

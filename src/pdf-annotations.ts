@@ -14,8 +14,20 @@ export function unitToPdf(u:number,v:number,box:Box,rotation:number):[number,num
   return[box.x+u*box.width,box.y+(1-v)*box.height];
 }
 export function applyPdfCrop(out:PDFPage,page:Page){
-  const c=page.backgroundCrop;if(!c)return;const box=out.getCropBox(),r=out.getRotation().angle,a=unitToPdf(c.x,c.y,box,r),b=unitToPdf(c.x+c.w,c.y+c.h,box,r);
-  out.setCropBox(Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.abs(b[0]-a[0]),Math.abs(b[1]-a[1]));
+  const c=page.backgroundCrop;
+  if(c){
+    const box=out.getCropBox(),r=out.getRotation().angle,a=unitToPdf(c.x,c.y,box,r),b=unitToPdf(c.x+c.w,c.y+c.h,box,r);
+    out.setCropBox(Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.abs(b[0]-a[0]),Math.abs(b[1]-a[1]));
+  }
+  const m=page.backgroundMargins;
+  if(m&&(m.left>0||m.right>0||m.top>0||m.bottom>0)){
+    const cw=Math.max(10,page.width-m.left-m.right),ch=Math.max(10,page.height-m.top-m.bottom);
+    const box=out.getCropBox(),r=out.getRotation().angle;
+    const a=unitToPdf(-m.left/cw,-m.top/ch,box,r),b=unitToPdf(1+m.right/cw,1+m.bottom/ch,box,r);
+    const nx=Math.min(a[0],b[0]),ny=Math.min(a[1],b[1]),nw=Math.abs(b[0]-a[0]),nh=Math.abs(b[1]-a[1]);
+    out.setMediaBox(nx,ny,nw,nh);
+    out.setCropBox(nx,ny,nw,nh);
+  }
 }
 const world=(o:Item,x:number,y:number):[number,number]=>{const a=o.rotation*Math.PI/180,dx=x*o.w/o.bw-o.w/2,dy=y*o.h/o.bh-o.h/2;return[o.x+o.w/2+dx*Math.cos(a)-dy*Math.sin(a),o.y+o.h/2+dx*Math.sin(a)+dy*Math.cos(a)];};
 const rgb=(color:string)=>/^#[0-9a-f]{6}$/i.test(color)?[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)/255):[0,0,0];
@@ -48,7 +60,7 @@ export function vectorAppearance(o:Item,renderer:Renderer):string|undefined{
   else{const pts=o.points&&o.points.length>=2?o.points:[[0,0],[w,h]];const b=pts[pts.length-1];let a=pts[pts.length-2];for(let i=pts.length-2;i>=0;i--){if(Math.hypot(b[0]-pts[i][0],b[1]-pts[i][1])>1e-3){a=pts[i];break;}}const angle=Math.atan2(b[1]-a[1],b[0]-a[0]);d=path(pts);if(o.shape==='arrow')d+='\n'+path([[b[0]-16*Math.cos(angle-.45),b[1]-16*Math.sin(angle-.45)],b,[b[0]-16*Math.cos(angle+.45),b[1]-16*Math.sin(angle+.45)]]);}
   return ops+(o.fill&&!['line','arrow'].includes(o.shape??'')?`q /Fill gs ${d} f Q\n`:'')+d+'\nS';
 }
-export async function addObjectAnnotation(out:PDFDocument,target:PDFPage,page:Page,o:Item,book:Notebook,renderer:Renderer):Promise<AnnotationArchive['pages'][number]['annotations'][number]>{
+export async function addObjectAnnotation(out:PDFDocument,target:PDFPage,page:Page,o:Item,book:Notebook,renderer:Renderer,exportScale=1.5):Promise<AnnotationArchive['pages'][number]['annotations'][number]>{
   const map=(x:number,y:number)=>unitToPdf(x/page.width,y/page.height,target.getCropBox(),target.getRotation().angle);
   const local=(x:number,y:number)=>{const p=world(o,x,y);return map(p[0],p[1]);};
   const pad=Math.max(2,o.width??2),corners=[local(-pad,-pad),local(o.bw+pad,-pad),local(o.bw+pad,o.bh+pad),local(-pad,o.bh+pad)],rect=[Math.min(...corners.map(p=>p[0])),Math.min(...corners.map(p=>p[1])),Math.max(...corners.map(p=>p[0])),Math.max(...corners.map(p=>p[1]))];
@@ -56,7 +68,7 @@ export async function addObjectAnnotation(out:PDFDocument,target:PDFPage,page:Pa
   const opacity=o.opacity*(o.kind==='tape'&&o.revealed?0.16:1),vector=vectorAppearance(o,renderer);let stream='',resources:any={ExtGState:{Opacity:{Type:'ExtGState',ca:opacity,CA:opacity},Fill:{Type:'ExtGState',ca:opacity*.2,CA:opacity},Multiply:{Type:'ExtGState',BM:'Multiply'}}};
   if(vector!==undefined)stream=`q /Opacity gs ${matrix.map(number).join(' ')} cm\n${vector}\nQ`;
   else{
-    const screen=[world(o,-pad,-pad),world(o,o.bw+pad,-pad),world(o,o.bw+pad,o.bh+pad),world(o,-pad,o.bh+pad)],sx=Math.min(...screen.map(p=>p[0])),sy=Math.min(...screen.map(p=>p[1])),sw=Math.max(...screen.map(p=>p[0]))-sx,sh=Math.max(...screen.map(p=>p[1]))-sy,scale=Math.min(1.5,Math.sqrt(1_000_000/(sw*sh)));
+    const screen=[world(o,-pad,-pad),world(o,o.bw+pad,-pad),world(o,o.bw+pad,o.bh+pad),world(o,-pad,o.bh+pad)],sx=Math.min(...screen.map(p=>p[0])),sy=Math.min(...screen.map(p=>p[1])),sw=Math.max(...screen.map(p=>p[0]))-sx,sh=Math.max(...screen.map(p=>p[1]))-sy,scale=Math.min(Math.max(1,Math.min(4,exportScale)),Math.sqrt(2_250_000/Math.max(1,sw*sh)));
     const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.ceil(sw*scale));canvas.height=Math.max(1,Math.ceil(sh*scale));
     try{const ctx=canvas.getContext('2d')!;ctx.scale(scale,scale);ctx.translate(-sx,-sy);renderer.draw(ctx,o,o.resource?await renderer.image(o.resource,book):undefined);
       const blob=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('无法编码批注')),'image/png')),image=await out.embedPng(await blob.arrayBuffer());

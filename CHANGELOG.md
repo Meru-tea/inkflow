@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.7.0
+
+- **Global Uniform Pixel-Size Eraser**:
+  - Unified eraser radius across notebooks and zoom levels using a globally persisted CSS-pixel setting (`eraserSize`, 4–80 px, default 22 px) synchronized live across all open views (`syncAllViews`), so the eraser feels identically sized on screen regardless of page zoom.
+- **Core Performance, Rendering & Export Improvements**:
+  - **Incremental Undo / Redo**: Item-only undo/redo now repaints affected visible pages and updates sidebar thumbnails incrementally without rebuilding the entire DOM or re-rendering PDF backgrounds; infinite canvas undo/redo restores `viewport` and `bookmarks` and clears stale search caches.
+  - **Unused Resource Garbage Collection**: Added automatic safe pruning of unreferenced image/PDF resources during save (preserving references still held by the undo/redo stack) plus a manual 「清理冗余资源」 command and menu entry.
+  - **Distinct Pen Physics & Full Favorite Presets**: Differentiated stroke engines per pen (`fountain` velocity + nib angle modulation, `brush` start/end taper & richer pressure range, `pencil` micro-roughness + cached graphite grain texture) and persisted/edited `sensitivity`, `flatness`, and `stability` per favorite slot.
+  - **Mobile Pan Inertia & Large PDF Lazy Outline/Links**: Added light inertial damping for single-finger non-ink panning on mobile, and upgraded large PDF quick-open shells to load document outline bookmarks (`pdf.getOutline()`) and lazily resolve per-page PDF links on viewport entry.
+  - **Word-Aware Text Wrapping, Export Scale & Clean Dependencies**: Upgraded text/table wrapping to keep English words intact in mixed CJK/Latin prose, wired configurable `exportScale` (`1×` / `1.5×` / `2×` / `3×`) into PDF and PNG exports, and moved `polygon-clipping` into `devDependencies`.
+- **PDF Reading & Annotation**:
+  - **PDF Text Selection Native Markup Bar**: Selecting text in reading mode pops up a lightweight floating bar for 4-color native PDF `Highlight`, `Underline`, `StrikeOut`, quoted sticky notes, and copying Markdown quotes with page backlinks.
+  - **PDF / Paper Margin Expansion**: Expand virtual left/right/top/bottom writing margins on the current page or all pages (or reset back), keeping background rendering, `.pb-text-layer`, document search, and exported PDF `MediaBox`/`CropBox` aligned while preserving native selectable PDF text.
+- **Tablet & Productivity Workflows**:
+  - **Two-Finger Tap Undo / Three-Finger Tap Redo**: Added toggleable multi-finger tap gestures (`touchUndoRedo`) in Settings and the stylus/palm-rejection panel.
+  - **Local Magnified Writing Box (Zoom Box)**: Docked high-magnification writing window (`2×` / `2.5×` / `3.5×`) with live target frame overlay, manual step/newline controls, and automatic advance/line-wrap when writing into the right edge zone.
+  - **Reusable Stickers & Elements Library**: Save any canvas selection as a reusable asset or import PNG stickers into a vault-wide library (`elements.json`, preloaded with 4 built-in vector stamps) with category filtering, canvas previews, and viewport-centered insertion.
+  - **Lightweight Page Layers**: Per-page multi-layer support (up to 5 layers with active selection, visibility, locking, z-ordering, and mask-tape reveal-all integration), fully backwards-compatible with single-layer notebooks.
+  - **Sidebar Multi-Select Batch Page Management**: Batch-select pages via toggle or `Ctrl/Cmd+Click` to rotate, apply paper templates, export subset PDFs, copy/move to another notebook, or delete pages in bulk.
+
+## 0.6.2
+
+- **PDF Sidecar, Rename & Extension Fixes**:
+  - Coordinated open-PDF rename (`handleSourcePdfRename`) so renaming a PDF currently open in `PdfInkFlowView` updates `vaultPath`/`name`/`title`, migrates the sidecar atomically without leaving orphaned files or triggering false sync-conflict backups, and updates referenced resource names in other open notebooks.
+  - Fixed `PdfInkFlowView` sync-conflict backup folder creation to use `ensureAdapterFolder()` instead of `vault.createFolder()`, avoiding failures on hidden dot-prefixed sidecar folders (such as `.inkflow-annotations/`).
+  - Made `.pdf` and imported image/notebook extension checks case-insensitive (`isPdfExtension`) across commands, file menu, protocol links, auto-open, import/export, and rename handlers, and added a per-leaf re-entrancy guard (`switchingPdfLeaves`) to prevent concurrent PDF view switches.
+- **File Naming, Presets & Settings Sync**:
+  - Fixed `unique(path)` to compute extension offsets on the normalized path so extensionless files or paths with dots in parent folders are no longer truncated.
+  - Fixed deleted custom colors being resurrected into `presetColors` on reload, and fixed palette `history` tab edit mode so clicking a swatch removes it from history (with case-insensitive preset deduplication).
+  - Toggling `fingerInk`, `leftHanded`, or `toolbarBottom` in settings now immediately updates all open notebook and PDF views via `syncSettings()`.
+- **Editing, Objects & Selection**:
+  - Implemented horizontal and vertical flipping (`flipX` / `flipY`) for image objects across Canvas rendering, PDF raster export, SVG export, and `parseBook` serialization.
+  - Fixed `transferObjects()` to block transfers into locked pages, skip locked items during move, remap IDs/groups/connector bindings, prune dangling bindings, and repaint visible target pages in continuous/spread layout.
+  - Fixed inline text editing undo so height changes are captured in the undo snapshot, preserved sticky note background/text contrast when changing text styles, clipped unrotated inline editors to the stage bounds so they do not overlap the toolbar on scroll, and placed pasted text/imported Markdown inside the visible viewport.
+  - Guarded `localPoint()` against division by zero on zero-dimension objects, scaled freehand lasso dashes by zoom, and fixed paged PNG export canvas memory cleanup (`try/finally`).
+  - Fixed `saveTemplate()` to copy only resources referenced by the current page instead of the entire book, and sanitized `#`/`[`/`]` characters in template/exported filenames.
+- **Search, Popovers & UI Polish**:
+  - Added bounded LRU eviction (120 pages) to PDF search text run cache, IME composition guard on the search input, resolved-comment filtering (`showResolved`) for item matches, and vertical/rotated PDF text highlight slicing along the Y-axis.
+  - Added an inline color picker inside the pen favorites popover, fixed cover spine color custom picker tracking, normalized 3-digit hex and invalid color inputs in `colorControl`, and stopped `editTable` from stealing focus on row/column edits.
+  - Moved accessible tooltip label spans into a shared hidden container on `document.body` (fixing broken `:last-child` CSS layouts) while preserving `pbPopoverKey` for popover toggle/dismiss matching.
+  - Replaced remaining legacy branding text (`Goodnotes`) in templates and `styles.css` with `InkFlow` / `标准尺寸`, and removed duplicated infinite-canvas CSS rules.
+
 ## 0.6.1
 
 - **Large PDF Quick Open**: PDFs larger than 24 MB or 250 pages now open with lightweight page shells instead of eagerly importing every page's text, native annotations, previews and outline. Very large PDFs default to single-page layout, and sidebar thumbnails allocate their canvas only when visible. Existing native annotations remain visible as PDF background and are preserved on export/write-back.

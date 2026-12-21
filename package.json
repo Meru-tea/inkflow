@@ -1,6 +1,6 @@
 {
   "name": "obsidian-inkflow",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "license": "MIT",
   "description": "A local handwriting notebook, infinite canvas, and direct PDF annotation plugin for Obsidian.",
   "author": "Meru-tea",
@@ -30,8 +30,7 @@
     "clipper-lib": "^6.4.2",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.4.299",
-    "perfect-freehand": "^1.2.2",
-    "polygon-clipping": "^0.15.7"
+    "perfect-freehand": "^1.2.2"
   },
   "overrides": {
     "obsidian": {
@@ -44,6 +43,7 @@
     "@types/node": "^24.0.0",
     "esbuild": "^0.25.0",
     "obsidian": "latest",
+    "polygon-clipping": "^0.15.7",
     "typescript": "^5.9.0"
   }
 }

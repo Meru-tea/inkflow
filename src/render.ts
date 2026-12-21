@@ -4,6 +4,7 @@ import { erasureClipPath } from './erase';
 import { BudgetCache } from './resources';
 import { tableSize, wrapText } from './table';
 import { buildStrokeOutline } from './stroke-engine';
+import { isItemVisibleOnPage, sortItemsByLayer } from './layer-model';
 
 export class Renderer {
   private outlines=new BudgetCache<Item,{points:Item['points'];key:string;outline:number[][]}>(24*1024*1024);
@@ -25,6 +26,7 @@ export class Renderer {
       thinning:o.pen==='ballpoint'||o.pen==='highlighter'?0:(profile?.sensitivity??50)/100,
       flatness:profile?.flatness??0,
       stability,
+      pen:o.pen,
     });
     this.cacheOutline(o,outline);return outline;
   }
@@ -32,9 +34,35 @@ export class Renderer {
   loadedImages = new BudgetCache<string, HTMLImageElement>(64*1024*1024);
   private generation=0;
   private paperTiles=new BudgetCache<string,HTMLCanvasElement>(1024*1024,canvas=>{canvas.width=canvas.height=1;});
+  private pencilTiles=new BudgetCache<string,HTMLCanvasElement>(512*1024,canvas=>{canvas.width=canvas.height=1;});
   private textLayouts=new BudgetCache<Item,{key:string;lines:string[]}>(4*1024*1024);
-  private textLines(ctx:CanvasRenderingContext2D,o:Item){const text=o.text??'',key=`${ctx.font}:${o.bw}:${text}`,cached=this.textLayouts.get(o);if(cached?.key===key)return cached.lines;const lines:string[]=[];for(const paragraph of text.split('\n')){let line='';for(const ch of paragraph){if(ctx.measureText(line+ch).width>o.bw-16&&line){lines.push(line);line='';}line+=ch;}lines.push(line);}this.textLayouts.set(o,{key,lines},512+key.length*2+lines.reduce((sum,line)=>sum+line.length*2,0));return lines;}
-  clear() { this.generation++;this.images.clear();this.loadedImages.clear();this.outlines.clear();this.clips.clear();this.paperTiles.clear();this.textLayouts.clear(); }
+  private pencilPattern(ctx:CanvasRenderingContext2D,color:string):CanvasPattern|null{
+    if(typeof document==='undefined')return null;
+    let tile=this.pencilTiles.get(color);
+    if(!tile){
+      const size=32;
+      tile=document.createElement('canvas');tile.width=tile.height=size;
+      const tctx=tile.getContext('2d');
+      if(!tctx)return null;
+      tctx.fillStyle=color;
+      // Deterministic graphite grain stipple: denser core with subtle paper tooth gaps.
+      let seed=1337;
+      const rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
+      for(let y=0;y<size;y++){
+        for(let x=0;x<size;x++){
+          const r=rand();
+          if(r>0.26){
+            tctx.globalAlpha=0.45+r*0.55;
+            tctx.fillRect(x,y,1,1);
+          }
+        }
+      }
+      this.pencilTiles.set(color,tile,size*size*4);
+    }
+    return ctx.createPattern(tile,'repeat');
+  }
+  private textLines(ctx:CanvasRenderingContext2D,o:Item){const text=o.text??'',key=`${ctx.font}:${o.bw}:${text}`,cached=this.textLayouts.get(o);if(cached?.key===key)return cached.lines;const lines=wrapText(text,Math.max(1,o.bw-16),t=>ctx.measureText(t).width);this.textLayouts.set(o,{key,lines},512+key.length*2+lines.reduce((sum,line)=>sum+line.length*2,0));return lines;}
+  clear() { this.generation++;this.images.clear();this.loadedImages.clear();this.outlines.clear();this.clips.clear();this.paperTiles.clear();this.pencilTiles.clear();this.textLayouts.clear(); }
   cachedImage(key:string){return this.loadedImages.get(key);}
   image(key: string, book: Notebook): Promise<HTMLImageElement> {
     const loaded=this.loadedImages.get(key);if(loaded)return Promise.resolve(loaded);
@@ -79,8 +107,12 @@ export class Renderer {
     }
     ctx.stroke();
   }
-  async objects(ctx: CanvasRenderingContext2D, p: Page, book: Notebook) {
-    for (const o of p.items) { const img = o.resource ? await this.image(o.resource,book) : undefined; this.draw(ctx,o,img); }
+  async objects(ctx: CanvasRenderingContext2D, p: Page, book: Notebook, showResolved = true) {
+    for (const o of sortItemsByLayer(p.items, p)) {
+      if (!isItemVisibleOnPage(o, p, showResolved)) continue;
+      const img = o.resource ? await this.image(o.resource,book) : undefined;
+      this.draw(ctx,o,img);
+    }
   }
   draw(ctx: CanvasRenderingContext2D, o: Item, img?: HTMLImageElement) {
     ctx.save(); ctx.translate(o.x+o.w/2,o.y+o.h/2); ctx.rotate(o.rotation*Math.PI/180); ctx.translate(-o.w/2,-o.h/2);
@@ -93,10 +125,12 @@ export class Renderer {
       const lineMarkup=!o.frozenInk&&['Underline','StrikeOut','Squiggly'].includes(o.pdfMarkup?.subtype??'');
       if(o.eraseMasks?.length||o.frozenInk&&style!=='solid'){const cached=this.clip(o);if(cached.inkPath)ctx.clip(cached.inkPath,'evenodd');ctx.clip(cached.path,'evenodd');}
       if(lineMarkup||style!=='solid'){if(lineMarkup)ctx.lineWidth=o.width??1.5;if(style!=='solid')ctx.setLineDash(style==='dashed'?[ctx.lineWidth*4,ctx.lineWidth*2]:[.1,ctx.lineWidth*2]);const points=o.points??[];if(points.length){ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);if(points.length===2||lineMarkup){for(const p of points.slice(1))ctx.lineTo(p[0],p[1]);}else if(points.length>2){for(let i=1;i<points.length-1;i++){const mx=(points[i][0]+points[i+1][0])/2,my=(points[i][1]+points[i+1][1])/2;ctx.quadraticCurveTo(points[i][0],points[i][1],mx,my);}const last=points[points.length-1];ctx.lineTo(last[0],last[1]);}ctx.stroke();}ctx.restore();return;}
+      if(o.pen==='pencil'){const pat=this.pencilPattern(ctx,o.color);if(pat)ctx.fillStyle=pat;}
       if(o.frozenInk){const cached=this.clip(o);ctx.fill(cached.inkPath??cached.path,'evenodd');ctx.restore();return;}
       const pts = this.strokeOutline(o);
       if (pts.length) { ctx.beginPath(); ctx.moveTo(pts[0][0],pts[0][1]); for (let i=1;i<pts.length;i++) ctx.lineTo(pts[i][0],pts[i][1]); ctx.closePath(); ctx.fill(); }
     } else if (o.kind==='image' && img) {
+      if(o.flipX||o.flipY){ctx.translate(o.flipX?w:0,o.flipY?h:0);ctx.scale(o.flipX?-1:1,o.flipY?-1:1);}
       const c=o.crop; if(c) ctx.drawImage(img,c.x*img.width,c.y*img.height,c.w*img.width,c.h*img.height,0,0,w,h); else ctx.drawImage(img,0,0,w,h);
     } else if(o.kind==='shape') {
       ctx.beginPath();

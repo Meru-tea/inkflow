@@ -36,6 +36,7 @@ export function itemSvg(o:Item,book:Notebook,renderer:Renderer,ctx:CanvasRenderi
     const resource=o.resource&&book.resources[o.resource];if(!resource)return '';
     const c=o.crop??{x:0,y:0,w:1,h:1};
     content=`<svg width="${w}" height="${h}" viewBox="${c.x} ${c.y} ${c.w} ${c.h}" preserveAspectRatio="none"><image width="1" height="1" preserveAspectRatio="none" href="${escapeXml(resourceUrl(resource))}"/></svg>`;
+    if(o.flipX||o.flipY)content=`<g transform="translate(${o.flipX?w:0} ${o.flipY?h:0}) scale(${o.flipX?-1:1} ${o.flipY?-1:1})">${content}</g>`;
   }else if(o.kind==='shape'){
     let d='';const filled=o.fill&&!['line','arrow'].includes(o.shape??''),paint=`fill="${filled?color:'none'}"${filled?' fill-opacity="0.2"':''} ${stroke}`;
     if(o.shape==='rectangle'||o.shape==='rounded')content=`<rect width="${w}" height="${h}"${o.shape==='rounded'?` rx="${Math.min(20,w/4,h/4)}"`:''} ${paint}/>`;

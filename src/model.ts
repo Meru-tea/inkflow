@@ -7,10 +7,22 @@ export interface InkProfile { tip:number; sensitivity:number; flatness:number; s
 export const DEFAULT_INK:InkProfile={tip:25,sensitivity:50,flatness:0,stability:0,style:'solid',reduceLatency:true,straight:false,holdToSnap:false,alignShapes:true,fill:false};
 export type AnchorSide = 'center' | 'top' | 'right' | 'bottom' | 'left';
 export type ConnectorRoute = 'straight' | 'elbow' | 'curved';
+export interface Layer {
+  id: string;
+  name: string;
+  visible: boolean;
+  locked: boolean;
+}
+export interface PageMargins {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
 export interface Item {
   id: string; kind: 'stroke' | 'shape' | 'text' | 'image' | 'link' | 'table' | 'sticky' | 'tape';
   x: number; y: number; w: number; h: number; rotation: number; bw: number; bh: number;
-  color: string; opacity: number; locked?: boolean; group?: string;
+  color: string; opacity: number; locked?: boolean; group?: string; layerId?: string;
   points?: Point[]; pen?: Pen; width?: number; shape?: Shape;
   startBinding?: { itemId: string; anchor: AnchorSide };
   endBinding?: { itemId: string; anchor: AnchorSide };
@@ -24,6 +36,7 @@ export interface Item {
   pdfMarkup?:{subtype:string;contents?:string;author?:string;subject?:string;quadPoints?:Point[];lineEndings?:string[]};
   pdfNative?:{resource:string;page:number;id:string;subtype:string;matrix:number[];author?:string;subject?:string;fieldName?:string;baselineStyle?:string};
   crop?: { x: number; y: number; w: number; h: number };
+  flipX?: boolean; flipY?: boolean;
   ink?:InkProfile; strokeStyle?:StrokeStyle; fill?:boolean; backgroundColor?:string; lineHeight?:number; resolved?:boolean; revealed?:boolean;
 }
 export interface Page {
@@ -32,6 +45,9 @@ export interface Page {
   background?: { resource: string; page?: number }; ocr: string; pdfText: string;
   locked?:boolean; outline?:string; backgroundRotation?:number;
   backgroundCrop?:{x:number;y:number;w:number;h:number};
+  backgroundMargins?:PageMargins;
+  layers?:Layer[];
+  activeLayerId?:string;
   pdfLinks?:{x:number;y:number;w:number;h:number;page?:string;url?:string}[];
   pdfBookmarks?:{title:string;level:number}[];
   pdfAnnotationIds?:string[];
@@ -50,6 +66,7 @@ export const NOTEBOOK_EXT = 'inkflow';
 export const LEGACY_NOTEBOOK_EXT = 'penbook';
 export const NOTEBOOK_EXTENSIONS: readonly string[] = [NOTEBOOK_EXT, LEGACY_NOTEBOOK_EXT];
 export const isNotebookExtension = (ext?: string): boolean => ext?.toLowerCase() === NOTEBOOK_EXT || ext?.toLowerCase() === LEGACY_NOTEBOOK_EXT;
+export const isPdfExtension = (ext?: string): boolean => ext?.toLowerCase() === 'pdf';
 export const isNotebookPath = (path: string): boolean => /\.(inkflow|penbook)$/i.test(path);
 export interface Notebook {
   format: 'inkflow' | 'penbook'; version: 1; title: string; cover: string; tags: string[];
@@ -107,14 +124,31 @@ export function parseBook(text: string): Notebook {
     if(!Number.isFinite(p.spacing)||p.spacing<4||p.spacing>400)p.spacing=28;
     if(!['blank','ruled','grid','dots','cornell','music','planner','tasks','swot','kanban','finance'].includes(p.paper))p.paper='ruled';
     if(p.backgroundCrop){const c=p.backgroundCrop;if(![c.x,c.y,c.w,c.h].every(Number.isFinite)||c.x<0||c.y<0||c.w<=0||c.h<=0||c.x+c.w>1.000001||c.y+c.h>1.000001)throw new Error('PDF 裁切数据不完整，原文件未被修改。');}
+    if(p.backgroundMargins!==undefined){
+      const m=p.backgroundMargins;
+      if(!m||typeof m!=='object'||Array.isArray(m)||![m.left,m.right,m.top,m.bottom].every((v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=4000)||m.left+m.right>=p.width-10||m.top+m.bottom>=p.height-10){
+        delete p.backgroundMargins;
+      }
+    }
+    if(p.layers!==undefined){
+      if(!Array.isArray(p.layers)){delete p.layers;delete p.activeLayerId;}
+      else{
+        p.layers=p.layers.filter((l:any)=>l&&typeof l==='object'&&typeof l.id==='string'&&l.id.trim()&&typeof l.name==='string').map((l:any)=>({id:l.id.trim(),name:l.name.trim()||'图层',visible:l.visible!==false,locked:Boolean(l.locked)}));
+        if(!p.layers.length){delete p.layers;delete p.activeLayerId;}
+        else if(typeof p.activeLayerId!=='string'||!p.layers.some((l:any)=>l.id===p.activeLayerId))p.activeLayerId=p.layers[0].id;
+      }
+    }
     for (const o of p.items) {
       if (!['stroke','shape','text','image','link','table','sticky','tape'].includes(o.kind) || ![o.x,o.y,o.w,o.h,o.bw,o.bh,o.rotation].every(Number.isFinite) || o.bw <= 0 || o.bh <= 0) throw new Error('对象数据不完整，原文件未被修改。');
       if(typeof o.color!=='string'||!o.color)o.color='#000000';
+      if(o.layerId!==undefined&&(typeof o.layerId!=='string'||!o.layerId.trim()))delete o.layerId;
       if(o.text!==undefined&&typeof o.text!=='string')o.text=typeof o.text==='number'||typeof o.text==='boolean'?String(o.text):'';
       o.opacity=Number.isFinite(o.opacity)?Math.max(0,Math.min(1,o.opacity)):1;
       if(o.fontSize!==undefined&&(!Number.isFinite(o.fontSize)||o.fontSize<=0))o.fontSize=16;
       if(o.lineHeight!==undefined&&(!Number.isFinite(o.lineHeight)||o.lineHeight<=0))o.lineHeight=1.4;
       if(o.width!==undefined&&(!Number.isFinite(o.width)||o.width<0))o.width=2;
+      if(o.flipX!==undefined&&typeof o.flipX!=='boolean')delete o.flipX;
+      if(o.flipY!==undefined&&typeof o.flipY!=='boolean')delete o.flipY;
       if (o.points && (!Array.isArray(o.points) || o.points.some((p: unknown) => !Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)))) throw new Error('笔迹数据不完整。');
       if(o.eraseMasks&&(!Array.isArray(o.eraseMasks)||o.eraseMasks.some((polygon:unknown)=>!Array.isArray(polygon)||polygon.some((ring:unknown)=>!Array.isArray(ring)||ring.some((p:unknown)=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite))))))throw new Error('擦除数据不完整。');
       if(o.frozenInk&&(!Array.isArray(o.frozenInk)||o.frozenInk.some((r:unknown)=>!Array.isArray(r)||r.some((p:unknown)=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite)))))throw new Error('笔迹轮廓数据不完整。');
@@ -153,7 +187,8 @@ export function stroke(points: Point[], color: string, width: number, pen: Pen):
 export function localPoint(o: Item, x: number, y: number): [number, number] {
   const dx = x - o.x - o.w / 2, dy = y - o.y - o.h / 2;
   const a = -o.rotation * Math.PI / 180;
-  return [(dx * Math.cos(a) - dy * Math.sin(a) + o.w / 2) * o.bw / o.w, (dx * Math.sin(a) + dy * Math.cos(a) + o.h / 2) * o.bh / o.h];
+  const w = Math.abs(o.w) > 1e-6 ? o.w : 1, h = Math.abs(o.h) > 1e-6 ? o.h : 1;
+  return [(dx * Math.cos(a) - dy * Math.sin(a) + o.w / 2) * o.bw / w, (dx * Math.sin(a) + dy * Math.cos(a) + o.h / 2) * o.bh / h];
 }
 export function contains(o: Item, x: number, y: number, pad = 0): boolean {
   const [lx, ly] = localPoint(o, x, y);

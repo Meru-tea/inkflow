@@ -75,7 +75,7 @@ export class PDFs {
   }
   async background(canvas: HTMLCanvasElement, page: Page, book: Notebook, renderer: Renderer, scale: number,signal?:AbortSignal) {
     const generation=this.generation;
-    const key=JSON.stringify([page.width,page.height,page.paper,page.color,page.spacing,page.background,page.backgroundRotation,page.backgroundCrop,page.pdfAnnotationIds,canvas.width,canvas.height]);
+    const key=JSON.stringify([page.width,page.height,page.paper,page.color,page.spacing,page.background,page.backgroundRotation,page.backgroundCrop,page.backgroundMargins,page.pdfAnnotationIds,canvas.width,canvas.height]);
     const cached=this.backgrounds.get(key);if(cached){if(signal?.aborted)throw new DOMException('Cancelled','AbortError');const ctx=canvas.getContext('2d')!;ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(cached,0,0);return;}
     await this.queue.run(async()=>{
       if(generation!==this.generation)throw new DOMException('Cancelled','AbortError');
@@ -88,20 +88,25 @@ export class PDFs {
   }
   private async renderBackground(canvas: HTMLCanvasElement, page: Page, book: Notebook, renderer: Renderer, scale: number,signal?:AbortSignal) {
     const ctx=canvas.getContext('2d')!; ctx.clearRect(0,0,canvas.width,canvas.height);
-    const bg=page.background;
+    const bg=page.background,m=page.backgroundMargins;
+    const contentX=m?.left??0,contentY=m?.top??0,contentW=Math.max(10,page.width-contentX-(m?.right??0)),contentH=Math.max(10,page.height-contentY-(m?.bottom??0));
     if(bg && book.resources[bg.resource]?.type==='pdf') {
+      if(m){ctx.save();ctx.scale(scale,scale);renderer.paper(ctx,page);ctx.restore();}
       await this.withDocument(bg.resource,book,async pdf=>{const p=await pdf.getPage((bg.page??0)+1);
       if(signal?.aborted)throw new DOMException('Cancelled','AbortError');
       const vp=p.getViewport({scale:1,rotation:(p.rotate+(page.backgroundRotation??0))%360});
-      const crop=page.backgroundCrop??{x:0,y:0,w:1,h:1},sx=scale*page.width/(vp.width*crop.w),sy=scale*page.height/(vp.height*crop.h);
+      const crop=page.backgroundCrop??{x:0,y:0,w:1,h:1},sx=scale*contentW/(vp.width*crop.w),sy=scale*contentH/(vp.height*crop.h);
       const excluded=new Set<number>();if(page.pdfAnnotationIds?.length){const ids=new Set(page.pdfAnnotationIds),list=await p.getOperatorList();let hide=false;for(let i=0;i<list.fnArray.length;i++){if(list.fnArray[i]===pdfjs.OPS.beginAnnotation)hide=ids.has(list.argsArray[i][0]);if(hide)excluded.add(i);if(list.fnArray[i]===pdfjs.OPS.endAnnotation)hide=false;}}
-      const task=p.render({canvasContext:ctx,canvas,viewport:vp,transform:[sx,0,0,sy,-crop.x*vp.width*sx,-crop.y*vp.height*sy],operationsFilter:excluded.size?i=>!excluded.has(i):undefined});this.renders.add(task);
+      ctx.save();
+      if(m){ctx.beginPath();ctx.rect(contentX*scale,contentY*scale,contentW*scale,contentH*scale);ctx.clip();}
+      const task=p.render({canvasContext:ctx,canvas,viewport:vp,transform:[sx,0,0,sy,contentX*scale-crop.x*vp.width*sx,contentY*scale-crop.y*vp.height*sy],operationsFilter:excluded.size?i=>!excluded.has(i):undefined});this.renders.add(task);
       const cancel=()=>task.cancel();signal?.addEventListener('abort',cancel,{once:true});
-      try{await task.promise;}finally{signal?.removeEventListener('abort',cancel);this.renders.delete(task);p.cleanup();}
+      try{await task.promise;}finally{signal?.removeEventListener('abort',cancel);this.renders.delete(task);p.cleanup();ctx.restore();}
+      if(m){ctx.save();ctx.scale(scale,scale);ctx.strokeStyle='#cbd5e199';ctx.lineWidth=1;ctx.setLineDash([4,4]);ctx.strokeRect(contentX,contentY,contentW,contentH);ctx.restore();}
       });
     } else {
       ctx.save();ctx.scale(scale,scale);renderer.paper(ctx,page);
-      if(bg) { const img=await renderer.image(bg.resource,book),rotation=page.backgroundRotation??0;ctx.translate(page.width/2,page.height/2);ctx.rotate(rotation*Math.PI/180);const w=rotation%180?page.height:page.width,h=rotation%180?page.width:page.height;ctx.drawImage(img,-w/2,-h/2,w,h); }ctx.restore();
+      if(bg) { const img=await renderer.image(bg.resource,book),rotation=page.backgroundRotation??0;ctx.translate(contentX+contentW/2,contentY+contentH/2);ctx.rotate(rotation*Math.PI/180);const w=rotation%180?contentH:contentW,h=rotation%180?contentW:contentH;ctx.drawImage(img,-w/2,-h/2,w,h); }ctx.restore();
     }
   }
   async canvas(page:Page,book:Notebook,renderer:Renderer,scale=1.5, mode:'all'|'ink'|'background'='all',signal?:AbortSignal) {
@@ -114,9 +119,10 @@ export class PDFs {
     return canvas;
     }catch(error){canvas.width=canvas.height=1;throw error;}
   }
-  async export(book:Notebook,pages:Page[],renderer:Renderer,mode:'all'|'ink'|'background',infiniteOrigins?:Map<Page,{x:number;y:number}>) {
+  async export(book:Notebook,pages:Page[],renderer:Renderer,mode:'all'|'ink'|'background',infiniteOrigins?:Map<Page,{x:number;y:number}>,exportScale=1.5) {
     const out=await PDFDocument.create(),archive:AnnotationArchive={format:'inkflow-annotations',version:1,resources:{},pages:[]},records:{page:Page;target:import('pdf-lib').PDFPage}[]=[];
     const native=new Map<Page,PDFPage>(),nativeAnnotations=new NativeAnnotations(out,{...book,pages}),keys=new Set([...pages.filter(p=>mode!=='ink'&&p.background&&book.resources[p.background.resource]?.type==='pdf').map(p=>p.background!.resource),...pages.flatMap(p=>mode==='background'?[]:p.items.flatMap(o=>o.pdfNative?[o.pdfNative.resource]:[]))]);
+    const scale=Number.isFinite(exportScale)?Math.max(1,Math.min(4,exportScale)):1.5;
     for(const key of keys){
       const resource=book.resources[key];
       const source=await PDFDocument.load(await this.loadResourceBytes(resource),{ignoreEncryption:true}),requested=pages.filter(p=>mode!=='ink'&&p.background?.resource===key),indices=[...new Set(requested.map(p=>p.background!.page??0))],copied=await out.copyPages(source,indices);nativeAnnotations.prepare(key,source);
@@ -139,14 +145,23 @@ export class PDFs {
         if(mode!=='ink'){
           const origin=infiniteOrigins?.get(page);
           const bgCanvas=origin
-            ?await renderInfiniteExportCanvas(page,book,renderer,{x:origin.x,y:origin.y,w:page.width,h:page.height},1.5,'background')
-            :await this.canvas(page,book,renderer,1.5,'background');
+            ?await renderInfiniteExportCanvas(page,book,renderer,{x:origin.x,y:origin.y,w:page.width,h:page.height},scale,'background')
+            :await this.canvas(page,book,renderer,scale,'background');
           const image=await out.embedPng(await pngBytes(bgCanvas));
           target.drawImage(image,{x:0,y:0,width:page.width,height:page.height});
         }
       }
       records.push({page,target});const saved:AnnotationArchive['pages'][number]={width:page.width,height:page.height,annotations:[]};archive.pages.push(saved);
-      if(mode!=='background')for(const o of page.items){if(o.pdfNative){await nativeAnnotations.add(target,page,o,renderer);continue;}saved.annotations.push(await addObjectAnnotation(out,target,page,o,book,renderer));if(o.resource&&book.resources[o.resource]?.type==='image')archive.resources[o.resource]=book.resources[o.resource];}
+      if(mode!=='background'){
+        const hiddenLayers=new Set((page.layers??[]).filter(l=>l.visible===false).map(l=>l.id));
+        const defaultLayerId=page.layers?.[0]?.id;
+        for(const o of page.items){
+          if(hiddenLayers.size&&hiddenLayers.has(o.layerId??defaultLayerId??''))continue;
+          if(o.pdfNative){await nativeAnnotations.add(target,page,o,renderer);continue;}
+          saved.annotations.push(await addObjectAnnotation(out,target,page,o,book,renderer,scale));
+          if(o.resource&&book.resources[o.resource]?.type==='image')archive.resources[o.resource]=book.resources[o.resource];
+        }
+      }
       await new Promise<void>(r=>setTimeout(r,0));
     }
     writePdfNavigation(out,records);

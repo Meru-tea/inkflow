@@ -8,15 +8,20 @@ const bundle = await build({
     contents: `
       import { SHORTCUTS, EDIT_ACTIONS, SELECTION_ACTIONS, shortcutAction, shortcutHint } from './src/shortcuts';
       import { pageAtOffset } from './src/page-navigation';
-      import { NOTEBOOK_EXT, isNotebookExtension, newBook, newPage, parseBook, item, stroke, contains, localPoint, inPolygon, encode, decode, resourceUrl, clone, uid, isInfiniteBook, normalizeInfinitePaper, DEFAULT_INK } from './src/model';
+      import { NOTEBOOK_EXT, isNotebookExtension, isPdfExtension, newBook, newPage, parseBook, item, stroke, contains, localPoint, inPolygon, encode, decode, resourceUrl, clone, uid, isInfiniteBook, normalizeInfinitePaper, DEFAULT_INK } from './src/model';
+      import { copyPages } from './src/page-transfer';
       import { selectionClipboard, pasteItems } from './src/selection-clipboard';
       import { historyWeight, SnapshotStore } from './src/history';
       import { extendLaserTrail } from './src/laser';
       import { A4_HEIGHT, A4_WIDTH, INFINITE_MAX_ZOOM, INFINITE_MIN_ZOOM, adaptiveGridStep, buildVirtualExportPage, clampInfiniteZoom, computeA4Tiles, contentBounds, drawInfiniteBackground, filterVisibleItems, fitCameraToBounds, itemAABB, pinchTransform, rectsIntersect, renderInfiniteExportCanvas, screenToWorld, visibleWorldRect, worldToScreen, zoomAtScreenPoint } from './src/infinite';
       import { alignItems, computeMoveSnap, filterSelectionByKind, flipItems, itemsInRect } from './src/selection-tools';
       import { CONNECTABLE_SHAPES, adjustSnappedShape, clearDanglingBindings, computeConnectorPoints, findNearestAnchor, findScribbleTargets, getShapeAnchors, isScribbleGesture, updateBoundConnectors } from './src/shape-connectors';
-      import { PdfSearchController, drawSearchHighlights } from './src/pdf-search';
+      import { PdfSearchController, drawSearchHighlights, extractPageTextRuns, findMatchesInRuns, findItemTextMatches } from './src/pdf-search';
       import { buildStrokeOutline } from './src/stroke-engine';
+      import { pruneUnusedResources } from './src/resources';
+      import { cropPage, rotateCrop, expandPageMargins, resetPageMargins, pageContentRect } from './src/page-crop';
+      import { PdfSelectionBar, buildPdfMarkupItems, formatMarkdownQuote } from './src/pdf-selection';
+      import { ZoomBoxController } from './src/zoom-box';
       const DEFAULT_PEN_FAVORITES = [], MAX_PEN_FAVORITES = 6;
       const normalizePenFavorites = x => x ?? [], renderPenFavoritesDock = () => {}, upsertPenFavorite = (a, b) => [...(a ?? []), b];
       const formatEmbedLink = (p, id) => '![[' + p + (id ? '#' + id : '') + ']]';
@@ -25,21 +30,39 @@ const bundle = await build({
       const ERASER_ICONS = { stroke: '', pixel: '' };
       const SELECT_ALL_ICON = '', LASER_ICON = '';
       const UI_ICONS = { check: '', close: '', tune: '', eyedropper: '', bold: '', italic: '', alignLeft: '', alignCenter: '', alignRight: '', lineHeight: '', pin: '', tape: '', dot: '', marquee: '' };
-      const ICONS = { rotate: '', lasso: '', guides: '', align: '', flip: '', filter: '', marquee: '' };
+      const ICONS = { rotate: '', lasso: '', guides: '', align: '', flip: '', filter: '', marquee: '', layers: '', sticker: '', zoomBox: '', margins: '', batch: '' };
       const actionIcon = () => 'settings';
       const FileView = class { async onLoadFile() {} async onUnloadFile() {} };
       const TextFileView = class extends FileView {};
       const Platform = { isMobile: false };
-      const readPdfSidecar = async () => null;
-      const writePdfSidecar = async () => '';
+      const sidecarHooks = {
+        ensureAdapterFolder: async () => {},
+        hasPdfSidecar: async () => false,
+        readPdfSidecar: async () => null,
+        removePdfSidecar: async () => {},
+        writePdfSidecar: async () => '',
+        form: async () => null,
+      };
+      const ensureAdapterFolder = (...a) => sidecarHooks.ensureAdapterFolder(...a);
+      const hasPdfSidecar = (...a) => sidecarHooks.hasPdfSidecar(...a);
+      const readPdfSidecar = (...a) => sidecarHooks.readPdfSidecar(...a);
+      const removePdfSidecar = (...a) => sidecarHooks.removePdfSidecar(...a);
+      const sanitizeFolder = f => (f || '.inkflow-annotations').replace(/^\\/+|\\/+$/g, '') || '.inkflow-annotations';
+      const writePdfSidecar = (...a) => sidecarHooks.writePdfSidecar(...a);
       const notices = [];
       const Notice = class { constructor(public message = '') { notices.push(message); } };
       const icon = () => {}, pathIcon = () => {}, dropdownIcon = () => {};
       const rememberAnchor = () => {}, dismissPopoverFor = () => false, toolAnchor = () => null, sizeControl = () => {};
-      const form = async () => null;
+      const form = (...a) => sidecarHooks.form(...a);
       const normalizePath = p => p.replace(/^\\/+/, '').replace(/\\/+/g, '/');
+      const activeLayerIdFor = p => p?.layers?.length ? (p.layers.some(l => l.id === p.activeLayerId) ? p.activeLayerId : p.layers[0].id) : undefined;
+      const isItemVisibleOnPage = (o, p, r = false) => (!o.resolved || r) && (!p?.layers?.length || ((p.layers.find(l => l.id === o.layerId) ?? p.layers[0]).visible !== false));
+      const isItemLockedOnPage = (o, p) => Boolean(o.locked || p?.locked || (p?.layers?.length && (p.layers.find(l => l.id === o.layerId) ?? p.layers[0]).locked));
+      const isActiveLayerWritable = p => { if (p?.locked) return { ok: false, reason: '页面已锁定' }; if (!p?.layers?.length) return { ok: true }; const a = p.layers.find(l => l.id === p.activeLayerId) ?? p.layers[0]; if (!a.visible) return { ok: false, reason: '图层已隐藏' }; if (a.locked) return { ok: false, reason: '图层已锁定' }; return { ok: true }; };
+      const sortItemsByLayer = (items, p) => { if (!p?.layers?.length || p.layers.length <= 1) return [...items]; const m = new Map(p.layers.map((l, i) => [l.id, i])); return items.map((item, i) => ({ item, i, r: item.layerId ? (m.get(item.layerId) ?? 0) : 0 })).sort((a, b) => a.r - b.r || a.i - b.i).map(x => x.item); };
+      const openLayersPopover = () => {}, openElementsPopover = () => {}, loadPdfPageLinks = async () => {};
       ${viewSource}
-      export { newBook, newPage, parseBook, item, clone, uid, notices, buildStrokeOutline };
+      export { newBook, newPage, parseBook, item, clone, uid, notices, buildStrokeOutline, localPoint, flipItems, extractPageTextRuns, findMatchesInRuns, findItemTextMatches, sidecarHooks };
     `,
     loader: 'ts',
     resolveDir: process.cwd(),
@@ -52,8 +75,9 @@ const bundle = await build({
 
 const mod = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const {
-  PenbookView, VIEW_TYPE, mapPointerPressure, infiniteEraserClipRegion, isIncipientTouchGesture,
-  computePageRenderScale, computeZoomScrollDelta, newBook, item, clone, notices, buildStrokeOutline,
+  PenbookView, PdfInkFlowView, VIEW_TYPE, mapPointerPressure, infiniteEraserClipRegion, isIncipientTouchGesture,
+  computePageRenderScale, computeZoomScrollDelta, newBook, newPage, parseBook, item, clone, notices, buildStrokeOutline,
+  localPoint, flipItems, extractPageTextRuns, findMatchesInRuns, findItemTextMatches, sidecarHooks,
 } = mod;
 
 const approx = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `expected ${a} ≈ ${b}`);
@@ -127,6 +151,10 @@ function createMockView(opts = {}) {
     color: '#000000',
     width: 3,
     eraserSize: 22,
+    pdfSelectionBar: { hide() {}, isOpen: () => false },
+    selectedPageIds: new Set(),
+    loadedPdfLinks: new WeakSet(),
+    panVelocity: { vx: 0, vy: 0, lastTime: 0 },
     reading: false,
     fingerInk: Boolean(opts.fingerInk),
     layout: 'continuous',
@@ -733,6 +761,121 @@ function setupTimerMocks() {
   assert.equal(previewDrawn, true);
   assert.equal(surface.ui.width, 1200);
   assert.equal(surface.ui.height, 1600);
+}
+
+// 10. 0.6.2 bug-fix regressions
+{
+  // 10a. localPoint zero-dimension guard (no NaN/Infinity)
+  const zeroW = { ...item('shape', 10, 20, 0, 50, '#000'), bw: 1, bh: 50 };
+  const [lx, ly] = localPoint(zeroW, 10, 30);
+  assert.ok(Number.isFinite(lx) && Number.isFinite(ly));
+
+  // 10b. flipItems toggles flipX/flipY for images and round-trips through parseBook
+  const img = { ...item('image', 10, 10, 100, 80, '#000'), resource: 'r1' };
+  flipItems([img], 'horizontal');
+  assert.equal(img.flipX, true);
+  assert.equal(img.flipY, undefined);
+  flipItems([img], 'vertical');
+  assert.equal(img.flipX, true);
+  assert.equal(img.flipY, true);
+  const bookWithFlipped = newBook('FlipTest', 'blank');
+  bookWithFlipped.pages[0].items.push(img);
+  const parsedFlipped = parseBook(JSON.stringify(bookWithFlipped));
+  assert.equal(parsedFlipped.pages[0].items[0].flipX, true);
+  assert.equal(parsedFlipped.pages[0].items[0].flipY, true);
+  flipItems([img], 'horizontal');
+  assert.equal(img.flipX, undefined);
+
+  // 10c. findItemTextMatches skips hidden resolved stickies when showResolved=false
+  const resolvedSticky = { ...item('sticky', 0, 0, 120, 80, '#000'), text: 'SecretResolved', resolved: true };
+  const openSticky = { ...item('sticky', 0, 100, 120, 80, '#000'), text: 'SecretOpen', resolved: false };
+  assert.equal(findItemTextMatches([resolvedSticky, openSticky], 'Secret', 0, 'p1', false, false).length, 1);
+  assert.equal(findItemTextMatches([resolvedSticky, openSticky], 'Secret', 0, 'p1', false, true).length, 2);
+
+  // 10d. Vertical PDF text run slices along y-axis instead of x-axis
+  const vRuns = extractPageTextRuns(
+    [{ str: 'ABCD', dir: 'ttb', transform: [12, 0, 0, 12, 100, 300], width: 12, height: 80 }],
+    { width: 400, height: 600, transform: [1, 0, 0, -1, 0, 600] },
+    { width: 400, height: 600 },
+  );
+  assert.equal(vRuns.length, 1);
+  assert.equal(vRuns[0].vertical, true);
+  const vHits = findMatchesInRuns(vRuns, 'CD', 0, 'p1', false);
+  assert.equal(vHits.length, 1);
+  approx(vHits[0].rects[0].w, vRuns[0].w, 1e-4);
+  approx(vHits[0].rects[0].h, vRuns[0].h * 0.5, 1e-4);
+  assert.ok(vHits[0].rects[0].y > vRuns[0].y + vRuns[0].h * 0.45);
+
+  // 10e. transferObjects guards locked target, skips locked source on move, remaps bindings/groups, and repaints target
+  const b2 = newBook('TransferTest', 'blank');
+  const p2 = newPage('blank');
+  p2.locked = true;
+  b2.pages.push(p2);
+  const { v: tv } = createMockView({ book: b2, tool: 'lasso' });
+  const boxA = { ...item('shape', 10, 10, 60, 40, '#000'), shape: 'rectangle', group: 'g1' };
+  const conn = { ...item('shape', 70, 30, 50, 10, '#000'), shape: 'arrow', group: 'g1', startBinding: { itemId: boxA.id, anchor: 'right' } };
+  const lockedBox = { ...item('shape', 200, 10, 40, 40, '#000'), shape: 'rectangle', locked: true };
+  b2.pages[0].items.push(boxA, conn, lockedBox);
+  tv.selection = new Set([boxA.id, conn.id, lockedBox.id]);
+  let repaintedTarget = false;
+  const targetSurface = { page: p2, visible: true, sheet: makeEl(), bg: { width: 100, height: 100 }, ink: { width: 100, height: 100 }, ui: makeEl(), text: makeEl(), epoch: 1 };
+  tv.surfaces.push(targetSurface);
+  tv.paint = async s => { if (s === targetSurface) repaintedTarget = true; };
+  sidecarHooks.form = async () => ({ page: p2.id, mode: 'move' });
+  await tv.transferObjects();
+  assert.equal(p2.items.length, 0, 'locked target page must block transferObjects');
+  p2.locked = false;
+  await tv.transferObjects();
+  assert.equal(p2.items.length, 2, 'locked source item must not be moved or duplicated');
+  assert.equal(b2.pages[0].items.length, 1);
+  assert.equal(b2.pages[0].items[0].id, lockedBox.id);
+  const movedBox = p2.items.find(o => o.shape === 'rectangle');
+  const movedConn = p2.items.find(o => o.shape === 'arrow');
+  assert.ok(movedBox && movedConn);
+  assert.equal(movedConn.startBinding?.itemId, movedBox.id, 'connector binding must remap to transferred target id');
+  assert.equal(movedBox.group, movedConn.group);
+  assert.notEqual(movedBox.group, 'g1');
+  assert.equal(repaintedTarget, true, 'visible target surface must repaint after transferObjects');
+
+  // 10f. syncSettings immediately updates open view state and root classes
+  tv.plugin.settings.fingerInk = true;
+  tv.plugin.settings.leftHanded = true;
+  tv.plugin.settings.toolbarBottom = true;
+  tv.syncSettings();
+  assert.equal(tv.fingerInk, true);
+  assert.equal(tv.root.hasClass('pb-left'), true);
+  assert.equal(tv.root.hasClass('pb-bottom'), true);
+
+  // 10g. PdfInkFlowView.handleSourcePdfRename migrates atomically without conflict or orphan, and writeViewData uses ensureAdapterFolder
+  const pdfBook = newBook('OldDoc', 'blank');
+  pdfBook.resources.pdf1 = { type: 'pdf', name: 'OldDoc.pdf', mime: 'application/pdf', data: '', vaultPath: 'docs/OldDoc.pdf' };
+  const pv = Object.create(PdfInkFlowView.prototype);
+  Object.assign(pv, {
+    book: pdfBook,
+    valid: true,
+    closed: false,
+    dirty: true,
+    dirtyVersion: 1,
+    saving: Promise.resolve(),
+    isPdfSidecarMode: true,
+    app: { vault: { adapter: { write: async () => {} } } },
+    plugin: { settings: { pdfAnnotationFolder: '.inkflow-annotations' }, unique: async p => p },
+  });
+  let wrotePath = '', removedOld = '', ensuredDir = '';
+  sidecarHooks.hasPdfSidecar = async () => true;
+  sidecarHooks.writePdfSidecar = async (_app, p) => { wrotePath = `.inkflow-annotations/${p}.inkflow`; return wrotePath; };
+  sidecarHooks.removePdfSidecar = async (_app, oldP) => { removedOld = oldP; };
+  sidecarHooks.ensureAdapterFolder = async (_app, dir) => { ensuredDir = dir; };
+  sidecarHooks.readPdfSidecar = async () => '{"external":true}';
+  await pv.handleSourcePdfRename('docs/OldDoc.pdf', 'docs/NewDoc.pdf');
+  assert.equal(pdfBook.resources.pdf1.vaultPath, 'docs/NewDoc.pdf');
+  assert.equal(pdfBook.resources.pdf1.name, 'NewDoc.pdf');
+  assert.equal(pdfBook.title, 'NewDoc');
+  assert.equal(pv.dirty, false);
+  assert.equal(removedOld, 'docs/OldDoc.pdf');
+  assert.ok(wrotePath.includes('NewDoc.pdf'));
+  await pv.writeViewData({ path: 'docs/NewDoc.pdf', basename: 'NewDoc' }, JSON.stringify(pdfBook));
+  assert.equal(ensuredDir, '.inkflow-annotations', 'conflict backup must create hidden folder via ensureAdapterFolder');
 }
 
 console.log(JSON.stringify({ viewStabilityPassed: true }));

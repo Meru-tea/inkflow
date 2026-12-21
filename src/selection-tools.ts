@@ -288,6 +288,16 @@ export function flipItems(items: Item[], axis: 'horizontal' | 'vertical'): void 
 
     o.rotation = o.rotation ? -o.rotation : 0;
 
+    if (o.kind === 'image') {
+      if (axis === 'horizontal') {
+        if (o.flipX) delete o.flipX;
+        else o.flipX = true;
+      } else {
+        if (o.flipY) delete o.flipY;
+        else o.flipY = true;
+      }
+    }
+
     ensureShapePoints(o);
     if (o.points) {
       o.points = o.points.map(([px, py, p]): Point => (

@@ -8,13 +8,17 @@ const bundle = await build({
     contents: `
       import { SHORTCUTS, EDIT_ACTIONS, SELECTION_ACTIONS, shortcutAction, shortcutHint } from './src/shortcuts';
       import { pageAtOffset } from './src/page-navigation';
-      import { NOTEBOOK_EXT, isNotebookExtension, newBook, newPage, parseBook, item, clone, uid, isInfiniteBook, normalizeInfinitePaper, DEFAULT_INK } from './src/model';
+      import { NOTEBOOK_EXT, isNotebookExtension, isPdfExtension, newBook, newPage, parseBook, item, clone, uid, isInfiniteBook, normalizeInfinitePaper, DEFAULT_INK } from './src/model';
       import { selectionClipboard, pasteItems } from './src/selection-clipboard';
       import { historyWeight } from './src/history';
       import { A4_HEIGHT, A4_WIDTH, INFINITE_MAX_ZOOM, INFINITE_MIN_ZOOM, adaptiveGridStep, buildVirtualExportPage, clampInfiniteZoom, computeA4Tiles, contentBounds, drawInfiniteBackground, filterVisibleItems, fitCameraToBounds, itemAABB, pinchTransform, rectsIntersect, renderInfiniteExportCanvas, screenToWorld, visibleWorldRect, worldToScreen, zoomAtScreenPoint } from './src/infinite';
       import { alignItems, computeMoveSnap, filterSelectionByKind, flipItems, itemsInRect } from './src/selection-tools';
       import { CONNECTABLE_SHAPES, adjustSnappedShape, clearDanglingBindings, computeConnectorPoints, findNearestAnchor, findScribbleTargets, getShapeAnchors, isScribbleGesture, updateBoundConnectors } from './src/shape-connectors';
       import { PdfSearchController, drawSearchHighlights } from './src/pdf-search';
+      import { pruneUnusedResources } from './src/resources';
+      import { cropPage, rotateCrop, expandPageMargins, resetPageMargins, pageContentRect } from './src/page-crop';
+      import { PdfSelectionBar, buildPdfMarkupItems, formatMarkdownQuote } from './src/pdf-selection';
+      import { ZoomBoxController } from './src/zoom-box';
       const DEFAULT_PEN_FAVORITES = [], MAX_PEN_FAVORITES = 6;
       const normalizePenFavorites = x => x ?? [], renderPenFavoritesDock = () => {}, upsertPenFavorite = (a, b) => [...(a ?? []), b];
       const formatEmbedLink = (p, id) => '![[' + p + (id ? '#' + id : '') + ']]';
@@ -23,18 +27,28 @@ const bundle = await build({
       const ERASER_ICONS = { stroke: '', pixel: '' };
       const SELECT_ALL_ICON = '', LASER_ICON = '';
       const UI_ICONS = { check: '', close: '', tune: '', eyedropper: '', bold: '', italic: '', alignLeft: '', alignCenter: '', alignRight: '', lineHeight: '', pin: '', tape: '', dot: '', marquee: '' };
-      const ICONS = { rotate: '', lasso: '', guides: '', align: '', flip: '', filter: '', marquee: '' };
+      const ICONS = { rotate: '', lasso: '', guides: '', align: '', flip: '', filter: '', marquee: '', layers: '', sticker: '', zoomBox: '', margins: '', batch: '' };
       const actionIcon = () => 'settings';
       const FileView = class { async onLoadFile() {} async onUnloadFile() {} };
       const TextFileView = class extends FileView {};
       const Platform = { isMobile: false };
+      const ensureAdapterFolder = async () => {};
+      const hasPdfSidecar = async () => false;
       const readPdfSidecar = async () => null;
+      const removePdfSidecar = async () => {};
+      const sanitizeFolder = f => f || '.inkflow-annotations';
       const writePdfSidecar = async () => '';
       const normalizePath = p => p.replace(/^\\/+/, '').replace(/\\/+/g, '/');
       const Notice = class { constructor(public message = '') {} };
       const icon = () => {}, pathIcon = () => {}, dropdownIcon = () => {};
       const rememberAnchor = () => {}, dismissPopoverFor = () => false, toolAnchor = () => null, sizeControl = () => {};
       const form = async () => null;
+      const activeLayerIdFor = p => p?.layers?.length ? (p.layers.some(l => l.id === p.activeLayerId) ? p.activeLayerId : p.layers[0].id) : undefined;
+      const isItemVisibleOnPage = (o, p, r = false) => (!o.resolved || r) && (!p?.layers?.length || ((p.layers.find(l => l.id === o.layerId) ?? p.layers[0]).visible !== false));
+      const isItemLockedOnPage = (o, p) => Boolean(o.locked || p?.locked || (p?.layers?.length && (p.layers.find(l => l.id === o.layerId) ?? p.layers[0]).locked));
+      const isActiveLayerWritable = p => p?.locked ? { ok: false, reason: '页面已锁定' } : { ok: true };
+      const sortItemsByLayer = (items, p) => [...items];
+      const openLayersPopover = () => {}, openElementsPopover = () => {}, loadPdfPageLinks = async () => {};
       ${viewSource}
       export {
         newBook, newPage, parseBook, item, clone, uid, isInfiniteBook, normalizeInfinitePaper,
@@ -297,6 +311,10 @@ const approx = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `expected
     color: '#000000',
     width: 3,
     eraserSize: 22,
+    pdfSelectionBar: { hide() {}, isOpen: () => false },
+    selectedPageIds: new Set(),
+    loadedPdfLinks: new WeakSet(),
+    panVelocity: { vx: 0, vy: 0, lastTime: 0 },
     textStyle: { fontSize: 22, font: 'sans-serif', bold: false, italic: false, align: 'left', lineHeight: 1.4, pinned: false },
     sidebarQuery: '',
     reading: false,

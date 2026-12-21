@@ -1,5 +1,5 @@
 import { Plugin, PluginSettingTab, Setting, Notice, TFile, normalizePath, Menu, Modal, WorkspaceLeaf, FileView } from 'obsidian';
-import { NOTEBOOK_EXT, NOTEBOOK_EXTENSIONS, isNotebookExtension, isNotebookPath, newBook, newPage, Notebook, Paper, Pen, InkProfile, clone, parseBook, normalizeInfinitePaper } from './model';
+import { NOTEBOOK_EXT, NOTEBOOK_EXTENSIONS, isNotebookExtension, isPdfExtension, isNotebookPath, newBook, newPage, Notebook, Paper, Pen, InkProfile, clone, parseBook, normalizeInfinitePaper } from './model';
 import { notebookWizard, PAPER_NAMES, coverPreview, paperPreview } from './templates';
 import { PRESET_COLORS } from './palette';
 import { form, pickFile } from './dialogs';
@@ -12,6 +12,7 @@ import { SelectionClipboard } from './selection-clipboard';
 import { PenFavorite, normalizePenFavorites } from './pen-favorites';
 import { PenbookEmbedManager as InkFlowEmbedManager } from './embed';
 import { LibraryIndex } from './library-index';
+import { ElementLibrary } from './elements';
 
 export type NormalPen = 'fountain' | 'ballpoint' | 'brush';
 const ALL_PENS: readonly Pen[] = ['ballpoint', 'fountain', 'brush', 'pencil', 'highlighter'];
@@ -19,55 +20,64 @@ const NORMAL_PENS: readonly NormalPen[] = ['fountain', 'ballpoint', 'brush'];
 
 export interface Preferences {
   folder:string; paper:Paper; pen:Pen; normalPen:NormalPen; penColor:string; penWidth:number; pressure:number; fingerInk:boolean;
-  leftHanded:boolean; toolbarBottom:boolean; language:'zh'; exportScale:number; eraser:'stroke'|'pixel';
+  leftHanded:boolean; toolbarBottom:boolean; language:'zh'; exportScale:number; eraser:'stroke'|'pixel'; eraserSize:number;
   customColors:string[];presetColors:string[];
   colorHistory:string[]; inkProfiles:Partial<Record<Pen,InkProfile>>; eraserPrecision:'fine'|'standard'; eraserOnly:'all'|'highlighter'|'tape'; eraserAutoPrevious:boolean;
   penEnabled:boolean; scrollDirection:'vertical'|'horizontal'; showResolved:boolean;
   penFavorites?:PenFavorite[]; gridSnap?:boolean; renderQuality?:RenderQuality;
+  touchUndoRedo?:boolean;
   openPdfWithInkFlow?:boolean; openPdfWithPenbook?:boolean; pdfAnnotationFolder?:string;
 }
-export const DEFAULTS:Preferences={folder:'手写笔记',paper:'ruled',pen:'fountain',normalPen:'fountain',penColor:'#000000',penWidth:3,pressure:1,fingerInk:false,leftHanded:false,toolbarBottom:false,language:'zh',exportScale:1.5,eraser:'stroke',customColors:[],presetColors:PRESET_COLORS,colorHistory:[],inkProfiles:{},eraserPrecision:'standard',eraserOnly:'all',eraserAutoPrevious:false,penEnabled:true,scrollDirection:'vertical',showResolved:false,penFavorites:normalizePenFavorites(),gridSnap:false,renderQuality:'high',openPdfWithInkFlow:false,pdfAnnotationFolder:DEFAULT_SIDECAR_FOLDER};
+export const DEFAULTS:Preferences={folder:'手写笔记',paper:'ruled',pen:'fountain',normalPen:'fountain',penColor:'#000000',penWidth:3,pressure:1,fingerInk:false,leftHanded:false,toolbarBottom:false,language:'zh',exportScale:1.5,eraser:'stroke',eraserSize:22,customColors:[],presetColors:PRESET_COLORS,colorHistory:[],inkProfiles:{},eraserPrecision:'standard',eraserOnly:'all',eraserAutoPrevious:false,penEnabled:true,scrollDirection:'vertical',showResolved:false,penFavorites:normalizePenFavorites(),gridSnap:false,renderQuality:'high',touchUndoRedo:true,openPdfWithInkFlow:false,pdfAnnotationFolder:DEFAULT_SIDECAR_FOLDER};
 
 export default class InkFlowPlugin extends Plugin {
   settings:Preferences={...DEFAULTS};
   selectionClipboard:SelectionClipboard|null=null;
   embedManager?:InkFlowEmbedManager;
   libraryIndex=new LibraryIndex();
+  elements=new ElementLibrary();
   private patchedPdfViews=new WeakSet<object>();
   private bypassNativeOnce=new WeakMap<WorkspaceLeaf,string>();
+  private switchingPdfLeaves=new WeakSet<WorkspaceLeaf>();
   async onload(){
     registerIcons();
     this.register(installTooltips());
     const loaded=await this.loadData();
     this.settings={...DEFAULTS,...loaded};
     const strings=(value:unknown)=>Array.isArray(value)?value.filter((v):v is string=>typeof v==='string'):[];
-    const customColors=strings(this.settings.customColors),presetColors=Array.isArray(loaded?.presetColors)?strings(loaded.presetColors):DEFAULTS.presetColors;
-    this.settings.customColors=customColors;
-    this.settings.presetColors=[...new Set([...presetColors,...customColors])];
+    const customColors=strings(this.settings.customColors),hasSavedPresets=Array.isArray(loaded?.presetColors);
+    const presetColors=hasSavedPresets?strings(loaded.presetColors):DEFAULTS.presetColors;
+    this.settings.customColors=hasSavedPresets?customColors.filter(c=>presetColors.some(p=>p.toLowerCase()===c.toLowerCase())):customColors;
+    this.settings.presetColors=hasSavedPresets?[...new Set(presetColors)]:[...new Set([...presetColors,...customColors])];
     this.settings.inkProfiles=this.settings.inkProfiles&&typeof this.settings.inkProfiles==='object'?{...this.settings.inkProfiles}:{};
     this.settings.colorHistory=strings(this.settings.colorHistory);
     this.settings.penFavorites=normalizePenFavorites(this.settings.penFavorites);this.settings.gridSnap=Boolean(this.settings.gridSnap);
     if(!ALL_PENS.includes(this.settings.pen))this.settings.pen='fountain';
     if(!NORMAL_PENS.includes(this.settings.normalPen))this.settings.normalPen=NORMAL_PENS.includes(this.settings.pen as NormalPen)?(this.settings.pen as NormalPen):'fountain';
+    this.settings.eraserSize=Number.isFinite(this.settings.eraserSize)?Math.max(4,Math.min(80,Math.round(this.settings.eraserSize))):DEFAULTS.eraserSize;
+    this.settings.exportScale=Number.isFinite(this.settings.exportScale)?Math.max(1,Math.min(4,this.settings.exportScale)):DEFAULTS.exportScale;
+    this.settings.touchUndoRedo=loaded?.touchUndoRedo!==undefined?Boolean(loaded.touchUndoRedo):true;
     this.settings.openPdfWithInkFlow=Boolean(loaded?.openPdfWithInkFlow??loaded?.openPdfWithPenbook??false);
     const configuredFolder=this.settings.pdfAnnotationFolder;
     this.settings.pdfAnnotationFolder=normalizePath(typeof configuredFolder==='string'&&configuredFolder.trim()?configuredFolder.trim():DEFAULT_SIDECAR_FOLDER);
     if(!['standard','high','ultra'].includes(this.settings.renderQuality??''))this.settings.renderQuality='high';
     await this.loadLibraryIndex();
+    await this.loadElements();
     this.registerView(VIEW_TYPE,leaf=>new InkFlowView(leaf,this));this.registerExtensions([...NOTEBOOK_EXTENSIONS],VIEW_TYPE);
     this.registerView(PDF_VIEW_TYPE,leaf=>new PdfInkFlowView(leaf,this));
     this.addRibbonIcon('pb-pen','新建手写笔记本',()=>void this.createNotebook());
     this.addCommand({id:'new-notebook',name:'新建手写笔记本',callback:()=>void this.createNotebook()});
     this.addCommand({id:'new-infinite-notebook',name:'新建无界笔记',callback:()=>void this.createInfiniteNotebook()});
     this.addCommand({id:'library',name:'笔记本列表',callback:()=>new Library(this).open()});
-    this.addCommand({id:'annotate-pdf',name:'用 InkFlow 直接批注 PDF',callback:async()=>{const pdf=await pickFile(this.app,f=>f.extension==='pdf','选择库中的 PDF');if(pdf)await this.openPdfInInkFlow(pdf);}});
+    this.addCommand({id:'annotate-pdf',name:'用 InkFlow 直接批注 PDF',callback:async()=>{const pdf=await pickFile(this.app,f=>isPdfExtension(f.extension),'选择库中的 PDF');if(pdf)await this.openPdfInInkFlow(pdf);}});
     this.addCommand({id:'import-pdf',name:'从 PDF 创建独立手写笔记本',callback:()=>void this.fromPdf()});
+    this.addCommand({id:'prune-unused-resources',name:'清理当前笔记本冗余资源',checkCallback:checking=>{const v=this.app.workspace.getActiveViewOfType(InkFlowView);if(!v)return false;if(!checking)void v.pruneBookResources(true);return true;}});
     for(const [id,label] of SHORTCUTS){
       const hint=shortcutHint(id),name=hint?`${label}（${hint}）`:label;
       this.addCommand({id,name,checkCallback:checking=>{const v=this.app.workspace.getActiveViewOfType(InkFlowView),target=document.activeElement?.closest('.prompt')?null:document.activeElement;if(!v||!v.canShortcut(id,target))return false;if(!checking)void v.executeShortcut(id,false,target).catch(error=>{console.error('InkFlow',error);new Notice(String(error));});return true;}});
     }
     this.registerEvent(this.app.workspace.on('file-menu',(menu,file)=>{
-      if(file instanceof TFile && file.extension==='pdf'){
+      if(file instanceof TFile && isPdfExtension(file.extension)){
         menu.addItem(i=>i.setTitle('用 InkFlow 批注 PDF').setIcon('pb-pen').onClick(()=>void this.openPdfInInkFlow(file)));
         menu.addItem(i=>i.setTitle('从 PDF 创建独立手写笔记本').setIcon('pb-import').onClick(()=>void this.fromPdf(file)));
       }
@@ -80,8 +90,8 @@ export default class InkFlowPlugin extends Plugin {
     const handleProtocol=async(params:Record<string,string>)=>{
       if(params.vault&&params.vault!==this.app.vault.getName())return;
       const file=this.app.vault.getAbstractFileByPath(normalizePath(params.file??''));if(!(file instanceof TFile))return;
-      if(file.extension.toLowerCase()==='pdf'){await this.openPdfInInkFlow(file);return;}
-      if(!isNotebookExtension(file.extension.toLowerCase()))return;
+      if(isPdfExtension(file.extension)){await this.openPdfInInkFlow(file);return;}
+      if(!isNotebookExtension(file.extension))return;
       const leaf=this.app.workspace.getLeaf(false);await leaf.openFile(file);
       if(leaf.view instanceof InkFlowView){
         if(params.bookmark)leaf.view.goToBookmarkId(params.bookmark);
@@ -94,7 +104,7 @@ export default class InkFlowPlugin extends Plugin {
     this.embedManager.register(this);
     this.registerEvent(this.app.vault.on('modify',file=>{if(file instanceof TFile&&isNotebookExtension(file.extension))this.libraryIndex.invalidate(file.path);}));
     this.registerEvent(this.app.vault.on('delete',file=>{if(file instanceof TFile&&isNotebookExtension(file.extension))this.libraryIndex.invalidate(file.path);}));
-    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFile){if(isNotebookExtension(file.extension))this.libraryIndex.rename(oldPath,file.path);else if(isNotebookPath(oldPath))this.libraryIndex.invalidate(oldPath);if(file.extension.toLowerCase()==='pdf')void migratePdfSidecar(this.app,oldPath,file.path,this.settings.pdfAnnotationFolder);}}));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFile){if(isNotebookExtension(file.extension))this.libraryIndex.rename(oldPath,file.path);else if(isNotebookPath(oldPath))this.libraryIndex.invalidate(oldPath);if(isPdfExtension(file.extension)){const openPdfViews=this.app.workspace.getLeavesOfType(PDF_VIEW_TYPE).map(l=>l.view).filter((v):v is PdfInkFlowView=>v instanceof PdfInkFlowView&&v.file===file);if(openPdfViews.length)void Promise.all(openPdfViews.map(v=>v.handleSourcePdfRename(oldPath,file.path)));else void migratePdfSidecar(this.app,oldPath,file.path,this.settings.pdfAnnotationFolder);}}}));
     this.addSettingTab(new InkFlowSettings(this));
   }
   onunload(){
@@ -102,6 +112,7 @@ export default class InkFlowPlugin extends Plugin {
     this.libraryIndex.clear();
   }
   private libraryIndexPath(){return normalizePath(`${this.app.vault.configDir}/plugins/${this.manifest.id}/library-index.json`);}
+  private elementsPath(){return normalizePath(`${this.app.vault.configDir}/plugins/${this.manifest.id}/elements.json`);}
   async loadLibraryIndex(){
     try{
       const path=this.libraryIndexPath();
@@ -117,10 +128,28 @@ export default class InkFlowPlugin extends Plugin {
       await this.libraryIndex.save(data=>this.app.vault.adapter.write(path,data));
     }catch{/* Fallback cleanly to memory-only if adapter fails. */}
   }
+  async loadElements(){
+    try{
+      const path=this.elementsPath();
+      await this.elements.load(async()=>{
+        if(!await this.app.vault.adapter.exists(path))return null;
+        return await this.app.vault.adapter.read(path);
+      });
+    }catch{/* Fallback to built-in elements if adapter fails. */}
+  }
+  async saveElements(){
+    try{
+      const path=this.elementsPath();
+      await this.elements.save(data=>this.app.vault.adapter.write(path,data));
+    }catch{/* Ignore transient write errors. */}
+  }
+  syncAllViews(){
+    for(const type of[VIEW_TYPE,PDF_VIEW_TYPE])for(const leaf of this.app.workspace.getLeavesOfType(type))if(leaf.view instanceof InkFlowView)leaf.view.syncSettings();
+  }
   asset(path:string){const url=this.app.vault.adapter.getResourcePath(normalizePath(`${this.app.vault.configDir}/plugins/${this.manifest.id}/${path}`));return path.endsWith('/')?url.split('?')[0].replace(/\/?$/,'/'):url;}
   async saveSettings(){await this.saveData(this.settings);}
   async folder(path:string){const p=normalizePath(path);if(p&&p!== '/'&&!await this.app.vault.adapter.exists(p))await this.app.vault.createFolder(p);return p==='/'?'':p;}
-  async unique(path:string){let p=normalizePath(path),i=1;const dot=p.lastIndexOf('.');while(await this.app.vault.adapter.exists(p)){p=`${path.slice(0,dot)} ${i++}${path.slice(dot)}`;}return p;}
+  async unique(path:string){const base=normalizePath(path);let p=base,i=1;const slash=base.lastIndexOf('/'),dot=base.lastIndexOf('.');const hasExt=dot>slash,stem=hasExt?base.slice(0,dot):base,ext=hasExt?base.slice(dot):'';while(await this.app.vault.adapter.exists(p)){p=`${stem} ${i++}${ext}`;}return p;}
   async writeBinary(name:string,bytes:Uint8Array){
     const base=await this.folder(`${this.settings.folder}/导出`),path=await this.unique(`${base}/${name}`);
     const data=new Uint8Array(bytes).buffer;await this.app.vault.createBinary(path,data);new Notice(`已保存：${path}`);return path;
@@ -140,8 +169,12 @@ export default class InkFlowPlugin extends Plugin {
   async openPdfInInkFlow(file:TFile,leaf?:WorkspaceLeaf){
     const target=leaf??this.app.workspace.getLeaf(false);
     this.bypassNativeOnce.delete(target);
-    await target.setViewState({type:PDF_VIEW_TYPE,active:true,state:{file:file.path}});
-    this.app.workspace.revealLeaf(target);
+    if(this.switchingPdfLeaves.has(target))return;
+    this.switchingPdfLeaves.add(target);
+    try{
+      await target.setViewState({type:PDF_VIEW_TYPE,active:true,state:{file:file.path}});
+      this.app.workspace.revealLeaf(target);
+    }finally{this.switchingPdfLeaves.delete(target);}
   }
   async openPdfInNativeView(leaf:WorkspaceLeaf,file:TFile){
     this.bypassNativeOnce.set(leaf,file.path);
@@ -153,17 +186,17 @@ export default class InkFlowPlugin extends Plugin {
     const view=leaf.view;
     if(!(view instanceof FileView)||view.getViewType()!=='pdf')return;
     const file=view.file;
-    if(!file||file.extension!=='pdf')return;
+    if(!file||!isPdfExtension(file.extension))return;
     if(!this.patchedPdfViews.has(view)){
       this.patchedPdfViews.add(view);
-      view.addAction('pb-pen','用 InkFlow 批注 PDF',()=>{const current=view.file;if(current&&current.extension==='pdf')void this.openPdfInInkFlow(current,leaf);});
+      view.addAction('pb-pen','用 InkFlow 批注 PDF',()=>{const current=view.file;if(current&&isPdfExtension(current.extension))void this.openPdfInInkFlow(current,leaf);});
     }
     if(this.settings.openPdfWithInkFlow){
-      if(this.bypassNativeOnce.get(leaf)===file.path)return;
+      if(this.bypassNativeOnce.get(leaf)===file.path||this.switchingPdfLeaves.has(leaf))return;
       void this.openPdfInInkFlow(file,leaf);
     }
   }
-  async fromPdf(file?:TFile){const pdf=file??await pickFile(this.app,f=>f.extension==='pdf','选择库中的 PDF');if(!pdf)return;const view=await this.createNotebook(pdf.basename);if(view)await view.importVaultFile(pdf,true);}
+  async fromPdf(file?:TFile){const pdf=file??await pickFile(this.app,f=>isPdfExtension(f.extension),'选择库中的 PDF');if(!pdf)return;const view=await this.createNotebook(pdf.basename);if(view)await view.importVaultFile(pdf,true);}
 }
 export const PAPERS=PAPER_NAMES;
 
@@ -200,10 +233,12 @@ class InkFlowSettings extends PluginSettingTab {
     new Setting(el).setName('默认墨水颜色').addColorPicker(c=>c.setValue(this.plugin.settings.penColor).onChange(async v=>{this.plugin.settings.penColor=v;await this.plugin.saveSettings();}));
     new Setting(el).setName('默认笔宽').addSlider(s=>s.setLimits(1,20,1).setValue(this.plugin.settings.penWidth).setDynamicTooltip().onChange(async v=>{this.plugin.settings.penWidth=v;await this.plugin.saveSettings();}));
     new Setting(el).setName('压感响应').setDesc('小于 1 时轻触更粗，大于 1 时需要更大压力。').addSlider(s=>s.setLimits(.3,2,.1).setValue(this.plugin.settings.pressure).setDynamicTooltip().onChange(async v=>{this.plugin.settings.pressure=v;await this.plugin.saveSettings();}));
+    new Setting(el).setName('全局橡皮擦像素大小').setDesc('所有笔记本与 PDF 共享同一套屏幕像素半径，放大缩小时视觉大小保持一致。').addSlider(s=>s.setLimits(4,80,1).setValue(this.plugin.settings.eraserSize).setDynamicTooltip().onChange(async v=>{this.plugin.settings.eraserSize=v;await this.plugin.saveSettings();this.plugin.syncAllViews();}));
     new Setting(el).setName('画布清晰度').setDesc('调高可让笔迹与 PDF 细节更锐利；超长 PDF 在平板上若显存吃紧可切回标准。').addDropdown(d=>d.addOptions({standard:'标准（最高 2×，省内存）',high:'高清（最高 3×，推荐）',ultra:'超清（最高 4×，高显存）'}).setValue(this.plugin.settings.renderQuality??'high').onChange(async v=>{this.plugin.settings.renderQuality=v as RenderQuality;await this.plugin.saveSettings();for(const type of[VIEW_TYPE,PDF_VIEW_TYPE])for(const leaf of this.app.workspace.getLeavesOfType(type))if(leaf.view instanceof InkFlowView)leaf.view.refreshRenderQuality();}));
+    new Setting(el).setName('导出清晰度').setDesc('控制导出 PNG 及 PDF 栅格背景/对象的缩放倍率。').addDropdown(d=>d.addOptions({'1.5':'标准（1.5×）','2':'高清（2×，推荐）','3':'超清（3×）'}).setValue(String(this.plugin.settings.exportScale??1.5)).onChange(async v=>{this.plugin.settings.exportScale=Number(v)||1.5;await this.plugin.saveSettings();}));
     new Setting(el).setName('默认直接用 InkFlow 打开 PDF').setDesc('开启后点击库中的 PDF 文件会直接进入 InkFlow 批注模式，顶部按钮可随时切回原生 PDF 阅读器。').addToggle(t=>t.setValue(Boolean(this.plugin.settings.openPdfWithInkFlow)).onChange(async v=>{this.plugin.settings.openPdfWithInkFlow=v;await this.plugin.saveSettings();}));
     new Setting(el).setName('PDF 批注笔迹目录').setDesc('存放 PDF 伴生笔迹文件的隐藏目录，默认在文件列表中不可见，且兼容自动读取旧 .penbook-annotations 目录中的批注。').addText(t=>t.setValue(this.plugin.settings.pdfAnnotationFolder||DEFAULT_SIDECAR_FOLDER).onChange(async v=>{this.plugin.settings.pdfAnnotationFolder=normalizePath(v.trim()||DEFAULT_SIDECAR_FOLDER);await this.plugin.saveSettings();}));
-    for(const [key,name,desc] of [['fingerInk','允许手指书写','关闭时手指只负责平移和双指缩放，S Pen 与鼠标负责书写。'],['leftHanded','左手布局','将页面导航放在右侧。'],['toolbarBottom','工具栏放在底部','适合平板横屏书写。']] as const)new Setting(el).setName(name).setDesc(desc).addToggle(t=>t.setValue(this.plugin.settings[key]).onChange(async v=>{this.plugin.settings[key]=v;await this.plugin.saveSettings();}));
+    for(const [key,name,desc] of [['fingerInk','允许手指书写','关闭时手指只负责平移和双指缩放，S Pen 与鼠标负责书写。'],['touchUndoRedo','双指轻点撤销 / 三指轻点重做','在平板上用双指轻点快速撤销、三指轻点快速重做。'],['leftHanded','左手布局','将页面导航放在右侧。'],['toolbarBottom','工具栏放在底部','适合平板横屏书写。']] as const)new Setting(el).setName(name).setDesc(desc).addToggle(t=>t.setValue(Boolean(this.plugin.settings[key])).onChange(async v=>{this.plugin.settings[key]=v;await this.plugin.saveSettings();this.plugin.syncAllViews();}));
     new Setting(el).setName('画布快捷键').setHeading();
     el.createEl('p',{text:'快捷键仅在 InkFlow 画布中生效；输入文字时保留原生编辑快捷键。Mod 在 macOS 上为 Cmd，其他平台为 Ctrl。可在 Obsidian 的快捷键设置中搜索 InkFlow，为以下命令另绑按键。'});
     const shortcuts=el.createEl('table'),head=shortcuts.createEl('thead').createEl('tr');head.createEl('th',{text:'操作'});head.createEl('th',{text:'默认按键'});const body=shortcuts.createEl('tbody');for(const [,name,keys]of SHORTCUTS){const row=body.createEl('tr');row.createEl('td',{text:name});row.createEl('td',{text:keys.join(' / ')||'可在快捷键设置中绑定'});}

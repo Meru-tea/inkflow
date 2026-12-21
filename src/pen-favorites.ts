@@ -1,8 +1,8 @@
 import { Setting } from 'obsidian';
-import { popover } from './dialogs';
+import { colorControl, popover } from './dialogs';
 import { PEN_ICONS, icon, pathIcon } from './icons';
 import { Pen, StrokeStyle, clone, uid } from './model';
-import { panelHeader, row, section } from './panels';
+import { panelHeader, row, section, slider } from './panels';
 
 export interface PenFavorite {
   id: string;
@@ -11,11 +11,14 @@ export interface PenFavorite {
   color: string;
   width: number;
   style: StrokeStyle;
+  sensitivity?: number;
+  flatness?: number;
+  stability?: number;
 }
 
 export interface PenFavoritesDockOptions {
   favorites: PenFavorite[];
-  current: { tool: string; pen: Pen; color: string; width: number; style: StrokeStyle };
+  current: { tool: string; pen: Pen; color: string; width: number; style: StrokeStyle; sensitivity?: number; flatness?: number; stability?: number };
   onSelect: (fav: PenFavorite) => void;
   onSaveCurrent: () => void;
   onUpdate: (next: PenFavorite[]) => void;
@@ -49,6 +52,11 @@ function normalizeColor(color: string): string {
   return c;
 }
 
+function clampMetric(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.round(Math.max(0, Math.min(100, value)));
+}
+
 function sanitizeFavorite(raw: unknown): PenFavorite | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -63,8 +71,15 @@ function sanitizeFavorite(raw: unknown): PenFavorite | null {
   const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : uid();
   const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : PEN_LABELS[pen];
   const width = Math.round(Math.max(0.5, Math.min(50, obj.width)) * 100) / 100;
+  const sensitivity = clampMetric(obj.sensitivity);
+  const flatness = clampMetric(obj.flatness);
+  const stability = clampMetric(obj.stability);
 
-  return { id, name, pen, color: normalizeColor(obj.color), width, style };
+  const clean: PenFavorite = { id, name, pen, color: normalizeColor(obj.color), width, style };
+  if (sensitivity !== undefined) clean.sensitivity = sensitivity;
+  if (flatness !== undefined) clean.flatness = flatness;
+  if (stability !== undefined) clean.stability = stability;
+  return clean;
 }
 
 function sanitizeEntries(list?: PenFavorite[]): PenFavorite[] {
@@ -90,13 +105,16 @@ export function normalizePenFavorites(list?: PenFavorite[]): PenFavorite[] {
 
 export function isFavoriteActive(
   fav: PenFavorite,
-  current: { pen: Pen; color: string; width: number; style: StrokeStyle },
+  current: { pen: Pen; color: string; width: number; style: StrokeStyle; sensitivity?: number; flatness?: number; stability?: number },
 ): boolean {
   return (
     fav.pen === current.pen
     && normalizeColor(fav.color) === normalizeColor(current.color)
     && Math.abs(fav.width - current.width) <= 0.05
     && fav.style === current.style
+    && (fav.sensitivity === undefined || current.sensitivity === undefined || Math.abs(fav.sensitivity - current.sensitivity) <= 1)
+    && (fav.flatness === undefined || current.flatness === undefined || Math.abs(fav.flatness - current.flatness) <= 1)
+    && (fav.stability === undefined || current.stability === undefined || Math.abs(fav.stability - current.stability) <= 1)
   );
 }
 
@@ -137,80 +155,123 @@ function openFavoritePopover(
 ): void {
   popover(anchor, (panel, close) => {
     panel.addClass('pb-fav-popover');
-    panelHeader(panel, '编辑常用笔', close);
 
     let draftName = fav.name;
     let draftColor = fav.color;
+    let draftWidth = fav.width;
+    let draftSensitivity = fav.sensitivity ?? 50;
+    let draftFlatness = fav.flatness ?? 0;
+    let draftStability = fav.stability ?? 0;
+    let profileTouched = fav.sensitivity !== undefined || fav.flatness !== undefined || fav.stability !== undefined;
 
-    const infoGroup = section(panel);
-    new Setting(infoGroup)
-      .setName('名称')
-      .addText(text => {
-        text.setValue(draftName).onChange(value => {
-          draftName = value;
-        });
-        text.inputEl.addEventListener('keydown', e => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            const updated: PenFavorite = { ...fav, name: draftName.trim() || fav.name, color: draftColor };
-            opts.onUpdate(upsertPenFavorite(favorites, updated));
-            close();
-          }
-        });
+    const buildDraft = (): PenFavorite => ({
+      ...fav,
+      name: draftName.trim() || fav.name,
+      color: draftColor,
+      width: draftWidth,
+      ...(profileTouched ? { sensitivity: draftSensitivity, flatness: draftFlatness, stability: draftStability } : {}),
+    });
+
+    const drawColor = () => {
+      panel.empty();
+      panelHeader(panel, '常用笔颜色', close, drawMain);
+      let picked = draftColor;
+      colorControl(panel, draftColor, nextColor => {
+        picked = nextColor;
       });
+      new Setting(panel)
+        .addButton(b => b.setButtonText('返回').onClick(drawMain))
+        .addButton(b => b.setButtonText('确定').setCta().onClick(() => {
+          draftColor = picked;
+          drawMain();
+        }));
+    };
 
-    if (opts.onOpenColor) {
+    const drawMain = () => {
+      panel.empty();
+      panelHeader(panel, '编辑常用笔', close);
+
+      const infoGroup = section(panel);
+      new Setting(infoGroup)
+        .setName('名称')
+        .addText(text => {
+          text.setValue(draftName).onChange(value => {
+            draftName = value;
+          });
+          text.inputEl.addEventListener('keydown', e => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              opts.onUpdate(upsertPenFavorite(favorites, buildDraft()));
+              close();
+            }
+          });
+        });
+
       const colorSetting = new Setting(infoGroup).setName('颜色');
       colorSetting.addButton(b => {
         b.setButtonText(draftColor);
         b.buttonEl.style.borderLeft = `12px solid ${draftColor}`;
         b.onClick(() => {
-          opts.onOpenColor?.(draftColor, nextColor => {
-            draftColor = nextColor;
-            b.setButtonText(nextColor);
-            b.buttonEl.style.borderLeft = `12px solid ${nextColor}`;
-          });
+          if (opts.onOpenColor) {
+            opts.onOpenColor(draftColor, nextColor => {
+              draftColor = nextColor;
+              b.setButtonText(nextColor);
+              b.buttonEl.style.borderLeft = `12px solid ${nextColor}`;
+            });
+          } else {
+            drawColor();
+          }
         });
       });
-    }
 
-    const actionsGroup = section(panel, '操作');
-    row(actionsGroup, '用当前笔覆盖', () => {
-      const updated: PenFavorite = {
-        ...fav,
-        name: draftName.trim() || fav.name,
-        pen: opts.current.pen,
-        color: opts.current.color,
-        width: opts.current.width,
-        style: opts.current.style,
-      };
-      opts.onUpdate(upsertPenFavorite(favorites, updated));
-      close();
-    });
+      const metricsGroup = section(panel, '笔触参数');
+      slider(metricsGroup, '笔宽', draftWidth, 0.5, 30, 0.5, n => { draftWidth = n; }, n => `${formatWidth(n)} px`);
+      if (fav.pen !== 'ballpoint' && fav.pen !== 'highlighter') {
+        slider(metricsGroup, '压力灵敏度', draftSensitivity, 0, 100, 1, n => { draftSensitivity = n; profileTouched = true; });
+        slider(metricsGroup, '笔尖扁平度', draftFlatness, 0, 100, 1, n => { draftFlatness = n; profileTouched = true; }, n => n === 0 ? '圆头' : `${Math.round(n)}%`);
+      }
+      if (fav.pen !== 'pencil') {
+        slider(metricsGroup, '画笔稳定性', draftStability, 0, 100, 1, n => { draftStability = n; profileTouched = true; });
+      }
 
-    if (favorites.length > 1) {
-      row(actionsGroup, '删除此常用笔', () => {
-        opts.onUpdate(removePenFavorite(favorites, fav.id));
-        close();
-      }, '', undefined, true);
-    }
-
-    row(actionsGroup, '恢复默认预设', () => {
-      opts.onUpdate(clone(DEFAULT_PEN_FAVORITES));
-      close();
-    });
-
-    new Setting(panel)
-      .addButton(b => b.setButtonText('取消').onClick(close))
-      .addButton(b => b.setButtonText('保存').setCta().onClick(() => {
+      const actionsGroup = section(panel, '操作');
+      row(actionsGroup, '用当前笔覆盖', () => {
         const updated: PenFavorite = {
           ...fav,
           name: draftName.trim() || fav.name,
-          color: draftColor,
+          pen: opts.current.pen,
+          color: opts.current.color,
+          width: opts.current.width,
+          style: opts.current.style,
+          ...(opts.current.sensitivity !== undefined ? { sensitivity: opts.current.sensitivity } : {}),
+          ...(opts.current.flatness !== undefined ? { flatness: opts.current.flatness } : {}),
+          ...(opts.current.stability !== undefined ? { stability: opts.current.stability } : {}),
         };
         opts.onUpdate(upsertPenFavorite(favorites, updated));
         close();
-      }));
+      });
+
+      if (favorites.length > 1) {
+        row(actionsGroup, '删除此常用笔', () => {
+          opts.onUpdate(removePenFavorite(favorites, fav.id));
+          close();
+        }, '', undefined, true);
+      }
+
+      row(actionsGroup, '恢复默认预设', () => {
+        opts.onUpdate(clone(DEFAULT_PEN_FAVORITES));
+        close();
+      });
+
+      new Setting(panel)
+        .addButton(b => b.setButtonText('取消').onClick(close))
+        .addButton(b => b.setButtonText('保存').setCta().onClick(() => {
+          opts.onUpdate(upsertPenFavorite(favorites, buildDraft()));
+          close();
+        }));
+    };
+
+    drawMain();
   });
 }
 

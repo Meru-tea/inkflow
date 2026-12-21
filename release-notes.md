@@ -1,35 +1,26 @@
-# InkFlow 0.6.1
+# InkFlow 0.7.0
 
-InkFlow 0.6.1 is a reliability and large-document release on top of 0.6.0:
+InkFlow 0.7.0 combines the full 0.6.2 stability & bug-fix package with major handwriting, PDF reading, and productivity upgrades:
 
-## Fixes & Improvements
+## Highlights & New Features
 
-- **Large PDF Quick Open**:
-  - PDFs larger than 24 MB or 250 pages now open with lightweight page shells instead of importing every page's text, native annotations, previews and outline before the first render.
-  - Very large PDFs default to single-page layout; sidebar thumbnails allocate their canvas only when visible.
-  - Existing native PDF annotations remain visible as the PDF background and are preserved on export/write-back.
-- **Input and Touch**:
-  - The selection interaction canvas is limited to the page plus a small margin, so it no longer steals pointers from other pages and keeps `touch-action:none`.
-  - Undo/redo/clear commit the inline text editor first.
-  - A new pen stroke can supersede an eraser that is still finalizing.
-  - `pointercancel` / `lostpointercapture` commit moved pen, shape, tape and lasso gestures.
-  - Mobile keyboard resize repositions instead of closing popovers; sidebar search no longer rebuilds during IME composition.
-- **Clipboard**:
-  - `Ctrl/Cmd+V` is left to the native system clipboard.
-  - Internal selection paste is `Ctrl/Cmd+Shift+V` or the toolbar button.
-  - Copy/paste and page copies remap connector bindings.
-- **PDF Reliability**:
-  - Sidecar writes read-before-write and preserve external changes as `.sync-conflict-*.inkflow` backups.
-  - PDF rename updates open notebook resources and migration no longer overwrites a newer sidecar.
-  - `obsidian://inkflow` PDF links open the annotation view.
-  - Permission-encrypted PDFs can be exported with `ignoreEncryption`.
-  - Write-back preserves notebook and page metadata; native links are preserved when no link map was imported.
-- **Robustness**:
-  - Settings and `parseBook` sanitize malformed text, color, opacity, fontSize, paper and spacing fields.
-  - Save failures stop auto-retrying until the next edit.
-  - Locked pages block toolbar paste; locked connectors are not rewritten.
-  - `Mod+Shift+0` fit-width and zero-distance pinch zoom are fixed.
-  - Notebook extension checks are case-insensitive; `.inkflow` and legacy `.penbook` compatibility is retained.
+- **Global Uniform Pixel-Size Eraser**: Eraser size is now configured in global screen CSS pixels (`4–80 px`, synced across all open views) so erasing feels consistent at any zoom level.
+- **PDF Text Selection Markup Bar**: Select text in reading mode to apply native PDF Highlight (4 colors), Underline, StrikeOut, create quoted sticky notes, or copy Markdown quotes with page backlinks.
+- **PDF & Paper Margin Expansion**: Expand virtual writing margins on left/right/top/bottom (per page or whole notebook) for academic paper margin notes; PDF export expands `MediaBox`/`CropBox` while preserving the original vector content and selectable text layer.
+- **Local Magnified Writing Box (Zoom Box)**: Docked bottom magnified writing pane (`2×`/`2.5×`/`3.5×`) with target frame overlay, precision writing & erasing, and auto-advance / auto-newline when writing in the right edge zone.
+- **Two-Finger Tap Undo / Three-Finger Tap Redo**: Fast tablet undo/redo touch gestures with a toggle in Settings and the stylus/palm-rejection panel.
+- **Reusable Stickers & Elements Library**: Save any selection as a reusable personal asset or import PNG stickers into a cross-notebook library with built-in vector stamps and category tabs.
+- **Lightweight Page Layers**: Per-page layers with show/hide, lock, z-order rendering, and mask-tape reveal-all controls.
+- **Sidebar Batch Page Management**: Multi-select pages (`Ctrl/Cmd+Click` or batch toggle) to batch rotate, apply templates, export subset PDFs, copy/move to another notebook, or delete.
+
+## Core Improvements & 0.6.2 Bug Fixes Included
+
+- **Incremental Undo / Redo**: Eliminates full DOM rebuilds and PDF re-renders on item-only edits; infinite canvas undo/redo restores viewport & bookmarks.
+- **Unused Resource Garbage Collection**: Automatically reclaims orphaned image/PDF resources while preserving undo stack snapshots, plus a manual 「清理冗余资源」 command.
+- **Distinct Pen Physics & Full Favorite Presets**: Differentiated fountain, brush, ballpoint, and pencil rendering (including graphite grain texture) and persisted `sensitivity`, `flatness`, and `stability` in favorite pen slots.
+- **Mobile Inertial Pan & Large PDF Lazy Outline/Links**: Smooth single-finger pan inertia plus outline and on-demand page link loading in large PDF quick-open mode.
+- **Word-Aware Text Wrapping & Configurable Export Scale**: Mixed CJK/Latin word wrapping, `exportScale` wired into PDF/PNG exports, and `polygon-clipping` moved to `devDependencies`.
+- **All 0.6.2 Bug Fixes**: Open-PDF rename sidecar coordination, hidden-folder conflict backup fix, case-insensitive `.PDF` handling, `unique()` path fix, image flip (`flipX`/`flipY`), `transferObjects` hardening, inline text undo height & sticky contrast fixes, bounded LRU + IME-safe PDF search, palette history delete & custom color persistence, live settings sync, and tooltip `:last-child` fix.
 
 ## Installation
 
@@ -37,5 +28,5 @@ Download **main.js**, **manifest.json**, and **styles.css**, or extract **inkflo
 
 ## Validation
 
-- `npm run build` (`tsc --noEmit` + esbuild) passes.
-- Repository checks pass: view stability, library index, search, selection/connectors, erasure regression, shortcuts, PDF markup and standard annotations.
+- `npm run build` (`tsc --noEmit` + esbuild) and `npm run package` pass.
+- All 13 repository verification suites pass (including `scripts/check-v070.mjs` and `scripts/check-view-stability.mjs`).
