@@ -1,6 +1,7 @@
 import { Item, Notebook, Page } from './model';
 import type { PDFs } from './pdf';
 import { itemAABB } from './infinite';
+import { isItemVisibleOnPage } from './layer-model';
 
 export type PdfSearchRect = { x: number; y: number; w: number; h: number };
 
@@ -34,7 +35,7 @@ export interface PdfSearchControllerOptions {
 
 const DEFAULT_CROP = { x: 0, y: 0, w: 1, h: 1 };
 const MAX_RUN_CACHE_PAGES = 120;
-const SEARCHABLE_ITEM_KINDS = new Set<Item['kind']>(['text', 'sticky', 'link', 'shape', 'table']);
+const SEARCHABLE_ITEM_KINDS = new Set<Item['kind']>(['text', 'sticky', 'link', 'shape', 'table', 'formula']);
 
 function buildSnippet(text: string, start: number, end: number, contextChars = 28): string {
   const s = Math.max(0, start - contextChars);
@@ -245,14 +246,29 @@ export function findItemTextMatches(
   pageId: string,
   caseSensitive = false,
   showResolved = true,
+  page?: Page,
 ): PdfSearchMatch[] {
   if (!items.length || !query || !query.trim()) return [];
   const matches: PdfSearchMatch[] = [];
 
   for (const o of items) {
-    if (!SEARCHABLE_ITEM_KINDS.has(o.kind)) continue;
-    if (o.resolved && !showResolved) continue;
+    if (page ? !isItemVisibleOnPage(o, page, showResolved) : Boolean(o.resolved && !showResolved)) continue;
     const box = itemAABB(o, 0);
+    if (!SEARCHABLE_ITEM_KINDS.has(o.kind)) {
+      const note = o.pdfMarkup?.contents?.trim();
+      if (!note) continue;
+      for (const [s, e] of findOffsets(note, query, caseSensitive)) {
+        matches.push({
+          pageIndex,
+          pageId,
+          itemId: o.id,
+          rects: [box],
+          snippet: buildSnippet(note, s, e),
+          text: note.slice(s, e),
+        });
+      }
+      continue;
+    }
     if (o.kind === 'table') {
       for (const row of o.cells ?? []) {
         for (const cell of row) {
@@ -337,6 +353,7 @@ function pageRunCacheKey(page: Page): string {
     page.background?.page ?? 0,
     page.backgroundRotation ?? 0,
     page.backgroundCrop ?? null,
+    page.backgroundMargins ?? null,
   ]);
 }
 
@@ -576,7 +593,18 @@ export class PdfSearchController {
         }
       }
 
-      pageHits.push(...findItemTextMatches(page.items, query, i, page.id, caseSensitive, showResolved));
+      pageHits.push(...findItemTextMatches(page.items, query, i, page.id, caseSensitive, showResolved, page));
+      if (page.ocr?.trim()) {
+        for (const [s, e] of findOffsets(page.ocr, query, caseSensitive)) {
+          pageHits.push({
+            pageIndex: i,
+            pageId: page.id,
+            rects: [{ x: 16, y: 16, w: Math.max(80, page.width - 32), h: 36 }],
+            snippet: `[OCR] ${buildSnippet(page.ocr, s, e)}`,
+            text: page.ocr.slice(s, e),
+          });
+        }
+      }
 
       if (pageHits.length) {
         const hadNone = this.activeIndex < 0;

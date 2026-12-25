@@ -1,6 +1,6 @@
 import { PDFDocument, PDFPage, PDFName, PDFHexString, PDFString, PDFRef } from 'pdf-lib';
-import { Item, Page, Notebook } from './model';
-import { Renderer } from './render';
+import { Item, Page, Notebook, hexToRgb01 } from './model';
+import { Renderer, multiQuadLineSegments } from './render';
 import { getStroke } from 'perfect-freehand';
 import { erasureClipPath } from './erase';
 import type { AnnotationArchive } from './pdf-import';
@@ -30,7 +30,7 @@ export function applyPdfCrop(out:PDFPage,page:Page){
   }
 }
 const world=(o:Item,x:number,y:number):[number,number]=>{const a=o.rotation*Math.PI/180,dx=x*o.w/o.bw-o.w/2,dy=y*o.h/o.bh-o.h/2;return[o.x+o.w/2+dx*Math.cos(a)-dy*Math.sin(a),o.y+o.h/2+dx*Math.sin(a)+dy*Math.cos(a)];};
-const rgb=(color:string)=>/^#[0-9a-f]{6}$/i.test(color)?[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)/255):[0,0,0];
+const rgb=(color:string)=>hexToRgb01(color);
 const number=(value:number)=>Math.abs(value)<.000001?'0':value.toFixed(6).replace(/\.?0+$/,'');
 const path=(points:number[][],close=false)=>points.map((p,i)=>`${number(p[0])} ${number(p[1])} ${i?'l':'m'}`).join('\n')+(close?'\nh':'');
 const clipCommands=(d:string)=>d.replace(/[ML]\s*(-?[\d.]+(?:e[+-]?\d+)?)[, ]+(-?[\d.]+(?:e[+-]?\d+)?)/gi,(command,x,y)=>`${number(Number(x))} ${number(Number(y))} ${command[0].toUpperCase()==='M'?'m':'l'}\n`).replace(/Z/gi,'h\n');
@@ -42,6 +42,10 @@ export function vectorAppearance(o:Item,renderer:Renderer):string|undefined{
   if(style!=='solid')ops+=`[${style==='dashed'?`${width*4} ${width*2}`:`0.1 ${width*2}`}] 0 d\n`;
   if(o.kind==='stroke'){
     if(o.eraseMasks?.length||o.frozenInk&&style!=='solid')ops+=clipCommands(erasureClipPath(o))+'W* n\n';
+    if(lineMarkup){
+      const multi=multiQuadLineSegments(o);
+      if(multi)return ops+multi.map(seg=>path(seg)).join('\n')+'\nS';
+    }
     return ops+(style==='solid'&&!lineMarkup?(o.frozenInk??[renderer.strokeOutline(o)]).map(r=>path(r,true)).join('\n')+'\nf*':path(o.points??[])+'\nS');
   }
   if(o.kind==='tape')return ops+(o.points?path(getStroke(o.points,{size:o.width??24,thinning:0,simulatePressure:false}),true):`0 0 ${w} ${h} re`)+'\nf';
@@ -60,17 +64,17 @@ export function vectorAppearance(o:Item,renderer:Renderer):string|undefined{
   else{const pts=o.points&&o.points.length>=2?o.points:[[0,0],[w,h]];const b=pts[pts.length-1];let a=pts[pts.length-2];for(let i=pts.length-2;i>=0;i--){if(Math.hypot(b[0]-pts[i][0],b[1]-pts[i][1])>1e-3){a=pts[i];break;}}const angle=Math.atan2(b[1]-a[1],b[0]-a[0]);d=path(pts);if(o.shape==='arrow')d+='\n'+path([[b[0]-16*Math.cos(angle-.45),b[1]-16*Math.sin(angle-.45)],b,[b[0]-16*Math.cos(angle+.45),b[1]-16*Math.sin(angle+.45)]]);}
   return ops+(o.fill&&!['line','arrow'].includes(o.shape??'')?`q /Fill gs ${d} f Q\n`:'')+d+'\nS';
 }
-export async function addObjectAnnotation(out:PDFDocument,target:PDFPage,page:Page,o:Item,book:Notebook,renderer:Renderer,exportScale=1.5):Promise<AnnotationArchive['pages'][number]['annotations'][number]>{
+export async function addObjectAnnotation(out:PDFDocument,target:PDFPage,page:Page,o:Item,book:Notebook,renderer:Renderer,exportScale=1.5,opacityScale=1):Promise<AnnotationArchive['pages'][number]['annotations'][number]>{
   const map=(x:number,y:number)=>unitToPdf(x/page.width,y/page.height,target.getCropBox(),target.getRotation().angle);
   const local=(x:number,y:number)=>{const p=world(o,x,y);return map(p[0],p[1]);};
   const pad=Math.max(2,o.width??2),corners=[local(-pad,-pad),local(o.bw+pad,-pad),local(o.bw+pad,o.bh+pad),local(-pad,o.bh+pad)],rect=[Math.min(...corners.map(p=>p[0])),Math.min(...corners.map(p=>p[1])),Math.max(...corners.map(p=>p[0])),Math.max(...corners.map(p=>p[1]))];
   const origin=local(0,0),a=local(1,0),b=local(0,1),matrix=[a[0]-origin[0],a[1]-origin[1],b[0]-origin[0],b[1]-origin[1],...origin];
-  const opacity=o.opacity*(o.kind==='tape'&&o.revealed?0.16:1),vector=vectorAppearance(o,renderer);let stream='',resources:any={ExtGState:{Opacity:{Type:'ExtGState',ca:opacity,CA:opacity},Fill:{Type:'ExtGState',ca:opacity*.2,CA:opacity},Multiply:{Type:'ExtGState',BM:'Multiply'}}};
+  const opacity=Math.max(0,Math.min(1,o.opacity*opacityScale*(o.kind==='tape'&&o.revealed?0.16:1))),vector=vectorAppearance(o,renderer);let stream='',resources:any={ExtGState:{Opacity:{Type:'ExtGState',ca:opacity,CA:opacity},Fill:{Type:'ExtGState',ca:opacity*.2,CA:opacity},Multiply:{Type:'ExtGState',BM:'Multiply'}}};
   if(vector!==undefined)stream=`q /Opacity gs ${matrix.map(number).join(' ')} cm\n${vector}\nQ`;
   else{
     const screen=[world(o,-pad,-pad),world(o,o.bw+pad,-pad),world(o,o.bw+pad,o.bh+pad),world(o,-pad,o.bh+pad)],sx=Math.min(...screen.map(p=>p[0])),sy=Math.min(...screen.map(p=>p[1])),sw=Math.max(...screen.map(p=>p[0]))-sx,sh=Math.max(...screen.map(p=>p[1]))-sy,scale=Math.min(Math.max(1,Math.min(4,exportScale)),Math.sqrt(2_250_000/Math.max(1,sw*sh)));
     const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.ceil(sw*scale));canvas.height=Math.max(1,Math.ceil(sh*scale));
-    try{const ctx=canvas.getContext('2d')!;ctx.scale(scale,scale);ctx.translate(-sx,-sy);renderer.draw(ctx,o,o.resource?await renderer.image(o.resource,book):undefined);
+    try{const ctx=canvas.getContext('2d')!;ctx.scale(scale,scale);ctx.translate(-sx,-sy);renderer.draw(ctx,o,o.resource?await renderer.image(o.resource,book).catch(()=>undefined):undefined,opacityScale);
       const blob=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('无法编码批注')),'image/png')),image=await out.embedPng(await blob.arrayBuffer());
       const origin=map(sx,sy+sh),right=map(sx+sw,sy+sh),top=map(sx,sy),m=[right[0]-origin[0],right[1]-origin[1],top[0]-origin[0],top[1]-origin[1],...origin];resources={XObject:{Image:image.ref}};stream=`q ${m.map(number).join(' ')} cm /Image Do Q`;
     }finally{canvas.width=canvas.height=1;}
@@ -115,7 +119,11 @@ export function writePdfNavigation(out:PDFDocument,records:{page:Page;target:PDF
     if(!dest&&!link.url)continue;const value:any={Type:'Annot',Subtype:'Link',Rect:[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[0],b[0]),Math.max(a[1],b[1])],Border:[0,0,0],P:target.ref};
     if(dest)value.Dest=[dest,PDFName.of('Fit')];else value.A={S:'URI',URI:PDFString.of(link.url!)};target.node.addAnnot(out.context.register(out.context.obj(value)));
   }
-  const entries=records.flatMap(({page,target})=>(page.pdfBookmarks??(page.outline?[{title:page.outline,level:0}]:[])).map(b=>({...b,target})));
+  const entries=records.flatMap(({page,target})=>{
+    const bms=[...(page.pdfBookmarks??[])];
+    if(page.outline&&!bms.some(b=>b.title===page.outline))bms.unshift({title:page.outline,level:0});
+    return bms.map(b=>({...b,target}));
+  });
   if(!entries.length)return;
   type Node={ref:PDFRef;children:Node[];title:string;target?:PDFPage};const root:Node={ref:out.context.nextRef(),children:[],title:''},stack=[root];
   for(const entry of entries){const level=Math.max(0,Math.min(entry.level,stack.length-1));stack.length=level+1;const n:Node={ref:out.context.nextRef(),children:[],title:entry.title,target:entry.target};stack[level].children.push(n);stack.push(n);}

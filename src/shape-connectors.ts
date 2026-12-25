@@ -1,5 +1,6 @@
 import { itemAABB } from './infinite';
-import { Item, Point } from './model';
+import { isItemLockedOnPage, isItemVisibleOnPage } from './layer-model';
+import { Item, Page, Point } from './model';
 
 type XY = [number, number];
 
@@ -311,11 +312,14 @@ export function findNearestAnchor(
   items: Item[],
   threshold: number,
   excludeIds?: Set<string>,
+  page?: Page,
+  showResolved = false,
 ): AnchorHit | null {
   let best: AnchorHit | null = null;
   let bestDist = threshold;
   for (const o of items) {
-    if (excludeIds?.has(o.id) || o.resolved || !isConnectableItem(o)) continue;
+    if (excludeIds?.has(o.id) || !isConnectableItem(o)) continue;
+    if (page ? !isItemVisibleOnPage(o, page, showResolved) : Boolean(o.resolved && !showResolved)) continue;
     for (const a of getShapeAnchors(o)) {
       const d = Math.hypot(pt[0] - a.x, pt[1] - a.y);
       if (d <= bestDist) {
@@ -452,6 +456,8 @@ export function adjustSnappedShape(
   current: Point,
   items: Item[],
   zoom: number,
+  page?: Page,
+  showResolved = false,
 ): ConnectorItem {
   const z = safeZoom(zoom);
   const copy: ConnectorItem = {
@@ -463,13 +469,13 @@ export function adjustSnappedShape(
     const exclude = new Set([copy.id]);
     const snapThreshold = 18 / z;
 
-    const startHit = findNearestAnchor([start[0], start[1]], items, snapThreshold, exclude);
+    const startHit = findNearestAnchor([start[0], start[1]], items, snapThreshold, exclude, page, showResolved);
     const p0: XY = startHit ? [startHit.x, startHit.y] : [start[0], start[1]];
     const startNormal: XY | undefined = startHit ? [startHit.nx, startHit.ny] : undefined;
     if (startHit) copy.startBinding = { itemId: startHit.item.id, anchor: startHit.anchor };
     else delete copy.startBinding;
 
-    const endHit = findNearestAnchor([current[0], current[1]], items, snapThreshold, exclude);
+    const endHit = findNearestAnchor([current[0], current[1]], items, snapThreshold, exclude, page, showResolved);
     let p1: XY;
     let endNormal: XY | undefined;
     if (endHit) {
@@ -526,13 +532,13 @@ export function adjustSnappedShape(
  * Recomputes geometry for all connectors bound to any item in `movedIds`.
  * Returns the IDs of connectors that were updated.
  */
-export function updateBoundConnectors(items: Item[], movedIds: Set<string>): string[] {
+export function updateBoundConnectors(items: Item[], movedIds: Set<string>, page?: Page): string[] {
   if (!movedIds.size) return [];
   const byId = new Map(items.map(o => [o.id, o]));
   const updated: string[] = [];
 
   for (const o of items) {
-    if (o.locked || o.kind !== 'shape' || (o.shape !== 'line' && o.shape !== 'arrow')) continue;
+    if ((page ? isItemLockedOnPage(o, page) : Boolean(o.locked)) || o.kind !== 'shape' || (o.shape !== 'line' && o.shape !== 'arrow')) continue;
     const conn = o as ConnectorItem;
     const startHitMoved = Boolean(conn.startBinding && movedIds.has(conn.startBinding.itemId));
     const endHitMoved = Boolean(conn.endBinding && movedIds.has(conn.endBinding.itemId));

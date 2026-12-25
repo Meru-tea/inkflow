@@ -54,8 +54,9 @@ export interface ZoomBoxHost {
   getTool: () => string;
   getPressure: (e: PointerEvent) => number;
   getAutoAdvanceColor: () => string;
-  onStrokeStart: (pt: Point, pointerType: string) => boolean;
-  onStrokeMove: (pt: Point) => void;
+  getEraserRadius?: (zoomBoxScale: number) => number;
+  onStrokeStart: (pt: Point, pointerType: string, event: PointerEvent, zoomBoxScale: number) => boolean;
+  onStrokeMove: (pt: Point, event?: PointerEvent) => void;
   onStrokeEnd: (commit: boolean, endedInAdvanceZone: boolean) => void;
   onDrawPreview: (ctx: CanvasRenderingContext2D) => void;
   onRectChange: (rect: ZoomBoxRect) => void;
@@ -72,11 +73,35 @@ export class ZoomBoxController {
   private activePointerType?: string;
   private moved = false;
   private lastLocalX = 0;
+  private hoverPt?: [number, number];
   private paintFrame?: number;
   private advanceTimer?: number;
 
   constructor(private host: ZoomBoxHost) {
     this.rect = defaultZoomBox(host.getPage(), this.multiplier);
+  }
+
+  /** Sync target rect height to the actual canvas aspect ratio so drawing is never stretched. */
+  private syncAspect(rect: ZoomBoxRect, page = this.host.getPage()): ZoomBoxRect {
+    const cssW = this.canvas?.clientWidth || 0;
+    const cssH = this.canvas?.clientHeight || 0;
+    if (cssW > 20 && cssH > 20) {
+      const aspect = cssH / cssW;
+      let w = Math.max(40, Math.min(page.width, rect.w));
+      let h = w * aspect;
+      if (h > page.height) {
+        h = page.height;
+        w = Math.max(40, Math.min(page.width, h / Math.max(0.05, aspect)));
+      }
+      return clampZoomBox({ x: rect.x, y: rect.y, w, h }, page);
+    }
+    return clampZoomBox(rect, page);
+  }
+
+  /** Effective CSS pixels per page unit inside the zoom box. */
+  effectiveZoom(): number {
+    const cssW = this.canvas?.clientWidth || 600;
+    return cssW / Math.max(1, this.rect.w);
   }
 
   mount(parent: HTMLElement): void {
@@ -112,6 +137,8 @@ export class ZoomBoxController {
 
     makeBtn('←', '向左移动书写框', () => this.setRect({ ...this.rect, x: this.rect.x - this.rect.w * 0.5 }));
     makeBtn('→', '向右移动书写框', () => this.setRect({ ...this.rect, x: this.rect.x + this.rect.w * 0.5 }));
+    makeBtn('↑', '向上移动书写框', () => this.setRect({ ...this.rect, y: this.rect.y - this.rect.h * 0.6 }));
+    makeBtn('↓', '向下移动书写框', () => this.setRect({ ...this.rect, y: this.rect.y + this.rect.h * 0.6 }));
     makeBtn('↵', '换行到下一行左侧', () => this.setRect(newlineZoomBox(this.rect, this.host.getPage())));
     const autoBtn = makeBtn('自动前进', '写到右侧虚线区后自动右移/换行', () => {
       this.autoAdvance = !this.autoAdvance;
@@ -128,9 +155,11 @@ export class ZoomBoxController {
     canvas.addEventListener('pointerdown', e => this.onPointerDown(e));
     canvas.addEventListener('pointermove', e => this.onPointerMove(e));
     canvas.addEventListener('pointerup', e => this.onPointerUp(e));
+    canvas.addEventListener('pointerleave', () => { this.hoverPt = undefined; this.requestPaint(); });
     canvas.addEventListener('pointercancel', e => this.onPointerCancel(e));
     canvas.addEventListener('lostpointercapture', e => this.onPointerCancel(e));
 
+    this.rect = this.syncAspect(this.rect, page);
     this.host.onRectChange(this.rect);
     this.requestPaint();
   }
@@ -141,6 +170,7 @@ export class ZoomBoxController {
     if (this.advanceTimer !== undefined) window.clearTimeout(this.advanceTimer);
     this.advanceTimer = undefined;
     this.activePointer = undefined;
+    this.hoverPt = undefined;
     this.el?.remove();
     this.el = undefined;
     this.canvas = undefined;
@@ -151,14 +181,14 @@ export class ZoomBoxController {
   }
 
   setRect(next: ZoomBoxRect): void {
-    this.rect = clampZoomBox(next, this.host.getPage());
+    this.rect = this.syncAspect(next, this.host.getPage());
     this.host.onRectChange(this.rect);
     this.requestPaint();
   }
 
   syncPage(): void {
     if (!this.isOpen()) return;
-    this.rect = clampZoomBox(this.rect, this.host.getPage());
+    this.rect = this.syncAspect(this.rect, this.host.getPage());
     this.host.onRectChange(this.rect);
     this.requestPaint();
   }
@@ -176,6 +206,11 @@ export class ZoomBoxController {
     if (!canvas?.isConnected) return;
     const cssW = Math.max(1, canvas.clientWidth || 600);
     const cssH = Math.max(1, canvas.clientHeight || 180);
+    const synced = this.syncAspect(this.rect);
+    if (Math.abs(synced.h - this.rect.h) > 0.5 || Math.abs(synced.w - this.rect.w) > 0.5) {
+      this.rect = synced;
+      this.host.onRectChange(this.rect);
+    }
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const pw = Math.max(1, Math.round(cssW * dpr));
     const ph = Math.max(1, Math.round(cssH * dpr));
@@ -210,10 +245,20 @@ export class ZoomBoxController {
       ctx.fillRect(0, 0, pw, ph);
     }
 
-    // Draw live stroke preview in page coordinates mapped into the zoom box.
+    // Draw live stroke preview in page coordinates mapped uniformly into the zoom box.
+    const scaleX = pw / Math.max(1, r.w);
+    const scaleY = ph / Math.max(1, r.h);
     ctx.save();
-    ctx.setTransform(pw / Math.max(1, r.w), 0, 0, ph / Math.max(1, r.h), -(r.x * pw) / Math.max(1, r.w), -(r.y * ph) / Math.max(1, r.h));
+    ctx.setTransform(scaleX, 0, 0, scaleY, -r.x * scaleX, -r.y * scaleY);
     this.host.onDrawPreview(ctx);
+    if (this.hoverPt && this.host.getTool() === 'eraser' && this.host.getEraserRadius) {
+      const er = this.host.getEraserRadius(this.effectiveZoom());
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 1.2 / Math.max(0.2, this.effectiveZoom());
+      ctx.beginPath();
+      ctx.arc(this.hoverPt[0], this.hoverPt[1], er, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.restore();
 
     // Auto-advance guide zone on the right 28% edge.
@@ -254,7 +299,10 @@ export class ZoomBoxController {
     }
     this.canvas.setPointerCapture(e.pointerId);
     const { pt, localX } = this.mapEvent(e);
-    if (!this.host.onStrokeStart(pt, e.pointerType)) return;
+    if (!this.host.onStrokeStart(pt, e.pointerType, e, this.effectiveZoom())) {
+      if (this.canvas.hasPointerCapture?.(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
+      return;
+    }
     if (this.advanceTimer !== undefined) {
       window.clearTimeout(this.advanceTimer);
       this.advanceTimer = undefined;
@@ -263,18 +311,28 @@ export class ZoomBoxController {
     this.activePointerType = e.pointerType;
     this.moved = false;
     this.lastLocalX = localX;
+    this.hoverPt = [pt[0], pt[1]];
     this.requestPaint();
   }
 
   private onPointerMove(e: PointerEvent): void {
-    if (this.activePointer !== e.pointerId || !this.canvas) return;
+    if (!this.canvas) return;
+    if (this.activePointer !== e.pointerId) {
+      if (e.pointerType !== 'touch') {
+        const { pt } = this.mapEvent(e);
+        this.hoverPt = [pt[0], pt[1]];
+        if (this.host.getTool() === 'eraser') this.requestPaint();
+      }
+      return;
+    }
     e.preventDefault();
     const events = [...(e.getCoalescedEvents?.() ?? []), e];
     for (const sample of events) {
       const { pt, localX } = this.mapEvent(sample);
       this.lastLocalX = localX;
+      this.hoverPt = [pt[0], pt[1]];
       this.moved = true;
-      this.host.onStrokeMove(pt);
+      this.host.onStrokeMove(pt, sample);
     }
     this.requestPaint();
   }
@@ -283,8 +341,10 @@ export class ZoomBoxController {
     if (this.activePointer !== e.pointerId || !this.canvas) return;
     const { pt, localX, cssW } = this.mapEvent(e);
     this.lastLocalX = localX;
-    this.host.onStrokeMove(pt);
-    const inAdvanceZone = this.autoAdvance && this.host.getTool() === 'pen' && localX >= cssW * 0.72;
+    this.hoverPt = [pt[0], pt[1]];
+    this.host.onStrokeMove(pt, e);
+    const isEraser = this.host.getTool() === 'eraser' || (e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0 || e.button === 2));
+    const inAdvanceZone = this.autoAdvance && !isEraser && localX >= cssW * 0.72;
     this.activePointer = undefined;
     this.activePointerType = undefined;
     this.host.onStrokeEnd(true, inAdvanceZone);

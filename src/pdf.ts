@@ -8,6 +8,7 @@ import { addObjectAnnotation, applyPdfCrop, writePdfNavigation } from './pdf-ann
 import { ANNOTATION_ATTACHMENT, AnnotationArchive } from './pdf-import';
 import { NativeAnnotations } from './pdf-native-export';
 import { renderInfiniteExportCanvas } from './infinite';
+import { isItemVisibleOnPage, itemLayerOpacity, sortItemsByLayer } from './layer-model';
 async function pngBytes(canvas:HTMLCanvasElement){try{const blob=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('无法编码页面图片')),'image/png'));return new Uint8Array(await blob.arrayBuffer());}finally{canvas.width=canvas.height=1;}}
 
 export class PDFs {
@@ -109,17 +110,17 @@ export class PDFs {
       if(bg) { const img=await renderer.image(bg.resource,book),rotation=page.backgroundRotation??0;ctx.translate(contentX+contentW/2,contentY+contentH/2);ctx.rotate(rotation*Math.PI/180);const w=rotation%180?contentH:contentW,h=rotation%180?contentW:contentH;ctx.drawImage(img,-w/2,-h/2,w,h); }ctx.restore();
     }
   }
-  async canvas(page:Page,book:Notebook,renderer:Renderer,scale=1.5, mode:'all'|'ink'|'background'='all',signal?:AbortSignal) {
+  async canvas(page:Page,book:Notebook,renderer:Renderer,scale=1.5, mode:'all'|'ink'|'background'='all',signal?:AbortSignal,showResolved=true) {
     scale=Math.min(scale,Math.sqrt(16_000_000/(page.width*page.height)),16384/page.width,16384/page.height);
     const canvas=document.createElement('canvas');canvas.width=Math.round(page.width*scale);canvas.height=Math.round(page.height*scale);
     try{
     if(mode!=='ink') await this.background(canvas,page,book,renderer,scale,signal);
     if(signal?.aborted)throw new DOMException('Cancelled','AbortError');
-    if(mode!=='background') { const ctx=canvas.getContext('2d')!;ctx.save();ctx.scale(scale,scale);await renderer.objects(ctx,page,book);ctx.restore(); }
+    if(mode!=='background') { const ctx=canvas.getContext('2d')!;ctx.save();ctx.scale(scale,scale);await renderer.objects(ctx,page,book,showResolved);ctx.restore(); }
     return canvas;
     }catch(error){canvas.width=canvas.height=1;throw error;}
   }
-  async export(book:Notebook,pages:Page[],renderer:Renderer,mode:'all'|'ink'|'background',infiniteOrigins?:Map<Page,{x:number;y:number}>,exportScale=1.5) {
+  async export(book:Notebook,pages:Page[],renderer:Renderer,mode:'all'|'ink'|'background',infiniteOrigins?:Map<Page,{x:number;y:number}>,exportScale=1.5,showResolved=false) {
     const out=await PDFDocument.create(),archive:AnnotationArchive={format:'inkflow-annotations',version:1,resources:{},pages:[]},records:{page:Page;target:import('pdf-lib').PDFPage}[]=[];
     const native=new Map<Page,PDFPage>(),nativeAnnotations=new NativeAnnotations(out,{...book,pages}),keys=new Set([...pages.filter(p=>mode!=='ink'&&p.background&&book.resources[p.background.resource]?.type==='pdf').map(p=>p.background!.resource),...pages.flatMap(p=>mode==='background'?[]:p.items.flatMap(o=>o.pdfNative?[o.pdfNative.resource]:[]))]);
     const scale=Number.isFinite(exportScale)?Math.max(1,Math.min(4,exportScale)):1.5;
@@ -153,12 +154,11 @@ export class PDFs {
       }
       records.push({page,target});const saved:AnnotationArchive['pages'][number]={width:page.width,height:page.height,annotations:[]};archive.pages.push(saved);
       if(mode!=='background'){
-        const hiddenLayers=new Set((page.layers??[]).filter(l=>l.visible===false).map(l=>l.id));
-        const defaultLayerId=page.layers?.[0]?.id;
-        for(const o of page.items){
-          if(hiddenLayers.size&&hiddenLayers.has(o.layerId??defaultLayerId??''))continue;
+        for(const o of sortItemsByLayer(page.items,page)){
+          if(!isItemVisibleOnPage(o,page,showResolved))continue;
           if(o.pdfNative){await nativeAnnotations.add(target,page,o,renderer);continue;}
-          saved.annotations.push(await addObjectAnnotation(out,target,page,o,book,renderer,scale));
+          const layerOp=itemLayerOpacity(o,page);
+          saved.annotations.push(await addObjectAnnotation(out,target,page,o,book,renderer,scale,layerOp));
           if(o.resource&&book.resources[o.resource]?.type==='image')archive.resources[o.resource]=book.resources[o.resource];
         }
       }

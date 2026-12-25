@@ -1,32 +1,30 @@
-# InkFlow 0.7.0
+# InkFlow 0.8.0
 
-InkFlow 0.7.0 combines the full 0.6.2 stability & bug-fix package with major handwriting, PDF reading, and productivity upgrades:
+InkFlow 0.8.0 delivers a major reliability, annotation, and offline productivity upgrade across tablet, desktop, and Obsidian workflows:
 
-## Highlights & New Features
+## New Offline Productivity Features
 
-- **Global Uniform Pixel-Size Eraser**: Eraser size is now configured in global screen CSS pixels (`4–80 px`, synced across all open views) so erasing feels consistent at any zoom level.
-- **PDF Text Selection Markup Bar**: Select text in reading mode to apply native PDF Highlight (4 colors), Underline, StrikeOut, create quoted sticky notes, or copy Markdown quotes with page backlinks.
-- **PDF & Paper Margin Expansion**: Expand virtual writing margins on left/right/top/bottom (per page or whole notebook) for academic paper margin notes; PDF export expands `MediaBox`/`CropBox` while preserving the original vector content and selectable text layer.
-- **Local Magnified Writing Box (Zoom Box)**: Docked bottom magnified writing pane (`2×`/`2.5×`/`3.5×`) with target frame overlay, precision writing & erasing, and auto-advance / auto-newline when writing in the right edge zone.
-- **Two-Finger Tap Undo / Three-Finger Tap Redo**: Fast tablet undo/redo touch gestures with a toggle in Settings and the stylus/palm-rejection panel.
-- **Reusable Stickers & Elements Library**: Save any selection as a reusable personal asset or import PNG stickers into a cross-notebook library with built-in vector stamps and category tabs.
-- **Lightweight Page Layers**: Per-page layers with show/hide, lock, z-order rendering, and mask-tape reveal-all controls.
-- **Sidebar Batch Page Management**: Multi-select pages (`Ctrl/Cmd+Click` or batch toggle) to batch rotate, apply templates, export subset PDFs, copy/move to another notebook, or delete.
+- **Visual Interactive Crop Overlay**: Drag 8 handles directly over images and PDF pages with live percentage previews.
+- **Offline LaTeX Math Formulas (`F`)**: Built-in snippet chips and offline MathJax-to-SVG rendering (with vector fallback), double-click editing, full-text search, and lossless PDF/SVG export.
+- **Virtual Drafting Ruler (`G`)**: Draggable, 15°-snapping on-canvas ruler with graduation ticks, pen-edge straight-line projection, and live cm/px measurement.
+- **Area Excerpt Tool**: Box-select any region to save a high-res PNG to your vault, copy an Obsidian Markdown quote with a stable page backlink, or append directly into a target Markdown note.
+- **Annotation Digest & Incremental Markdown Sync**: Group highlights, stickies, formulas, and page summaries by page, color, or outline chapter, and incrementally re-sync between `<!-- inkflow-sync:start/end -->` markers without touching your manual notes.
+- **Local Audio Recording & Ink Timeline Replay**: Record offline vault audio with automatic `recordedAt` stroke timestamps, synced playback highlighting, and click-stroke-to-seek.
+- **Active Recall Review Mode & Spaced Repetition Flashcards**: Non-destructively hide mask tapes and answer/mask layers with step-reveal, 3-second auto-rehide, and exact state restoration on exit/save; export Obsidian Spaced Repetition flashcards.
+- **Eye-Care Reading Filters & Page OCR / Summary**: Non-destructive warm sepia and inverted dark reading filters plus searchable per-page summaries (`page.ocr`) and optional desktop offline CLI OCR.
 
-## Core Improvements & 0.6.2 Bug Fixes Included
+## Key Upgrades & Bug Fixes
 
-- **Incremental Undo / Redo**: Eliminates full DOM rebuilds and PDF re-renders on item-only edits; infinite canvas undo/redo restores viewport & bookmarks.
-- **Unused Resource Garbage Collection**: Automatically reclaims orphaned image/PDF resources while preserving undo stack snapshots, plus a manual 「清理冗余资源」 command.
-- **Distinct Pen Physics & Full Favorite Presets**: Differentiated fountain, brush, ballpoint, and pencil rendering (including graphite grain texture) and persisted `sensitivity`, `flatness`, and `stability` in favorite pen slots.
-- **Mobile Inertial Pan & Large PDF Lazy Outline/Links**: Smooth single-finger pan inertia plus outline and on-demand page link loading in large PDF quick-open mode.
-- **Word-Aware Text Wrapping & Configurable Export Scale**: Mixed CJK/Latin word wrapping, `exportScale` wired into PDF/PNG exports, and `polygon-clipping` moved to `devDependencies`.
-- **All 0.6.2 Bug Fixes**: Open-PDF rename sidecar coordination, hidden-folder conflict backup fix, case-insensitive `.PDF` handling, `unique()` path fix, image flip (`flipX`/`flipY`), `transferObjects` hardening, inline text undo height & sticky contrast fixes, bounded LRU + IME-safe PDF search, palette history delete & custom color persistence, live settings sync, and tooltip `:last-child` fix.
+- **PDF & Sidebar**: Multi-line selections merge into unified multi-quad markups, vertical CJK text columns merge cleanly, sidebar now provides 4 tabs (Pages / TOC / Bookmarks / Annotations), custom `page.outline` exports into PDF bookmarks, and ```` ```inkflow ```` embeds now support annotated PDF pages.
+- **Drawing, Layers & Search**: Live straight-line preview (±8° snap), 8-handle resize with aspect lock + 15° rotation snap + live HUD, full style eyedropper, complete layer management (rename, reorder, 10%–100% opacity, move selection, merge down, clear), clickable page-level Library search matches, and a draggable immersive floating pen pill.
+- **Stability & Bug Fixes**: Fixed margin expansion bounds & crop clamping, PDF deep-link `pageNum` fallback across reloads, sticker import dimension cache collision, PDF write-back hidden-layer & metadata preservation, eraser takeover recovery, rotated PDF text-layer alignment, Zoom Box aspect ratio & S Pen parity, lock enforcement across page/layer/connectors, tooltip DOM leak cleanup, and hex color normalization.
+- **Engineering & CI**: Unified `npm test` suite, `versions.json` release check, PR/push CI workflow, and test-gated release packaging.
 
 ## Installation
 
-Download **main.js**, **manifest.json**, and **styles.css**, or extract **inkflow.zip** into your vault's `.obsidian/plugins/inkflow/` folder. BRAT can install/update from `Meru-tea/inkflow`.
+Download **main.js**, **manifest.json**, and **styles.css**, or extract **inkflow.zip** into your vault's `.obsidian/plugins/inkflow/` folder. BRAT can install/update directly from `Meru-tea/inkflow`.
 
 ## Validation
 
-- `npm run build` (`tsc --noEmit` + esbuild) and `npm run package` pass.
-- All 13 repository verification suites pass (including `scripts/check-v070.mjs` and `scripts/check-view-stability.mjs`).
+- `npm run build` (`tsc --noEmit` + esbuild) and `npm run package` pass cleanly (`0.8.0`).
+- All 14 repository verification suites pass via `npm test` (including new `scripts/check-v080.mjs`).

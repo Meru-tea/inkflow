@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import { build } from 'esbuild';
 // Use the real renderer/export pipeline with a canvas implementation, independent
 // of personal vault contents or UI events. Output is a generated binary artifact.
-await build({entryPoints:['src/pdf.ts'],bundle:true,platform:'node',format:'esm',packages:'external',outfile:'release/pdf-pipeline.mjs',logLevel:'silent'});
+const workerSourcePlugin={name:'pdf-worker-source',setup(b){b.onLoad({filter:/[/\\]pdf\.worker\.mjs$/},async args=>({contents:await readFile(args.path,'utf8'),loader:'text'}));}};
+await build({entryPoints:['src/pdf.ts'],bundle:true,platform:'node',format:'esm',packages:'external',plugins:[workerSourcePlugin],outfile:'release/pdf-pipeline.mjs',logLevel:'silent'});
 globalThis.document={createElement:tag=>{if(tag!=='canvas')throw new Error(`Unexpected element ${tag}`);return createCanvas(1,1);}};
 globalThis.Image=Image;
 const {PDFs}=await import('../release/pdf-pipeline.mjs');

@@ -4,7 +4,22 @@ import { erasureClipPath } from './erase';
 import { BudgetCache } from './resources';
 import { tableSize, wrapText } from './table';
 import { buildStrokeOutline } from './stroke-engine';
-import { isItemVisibleOnPage, sortItemsByLayer } from './layer-model';
+import { isItemVisibleOnPage, itemLayerOpacity, sortItemsByLayer } from './layer-model';
+
+export function multiQuadLineSegments(o: Item): [number, number][][] | null {
+  const sub = o.pdfMarkup?.subtype;
+  const qps = o.pdfMarkup?.quadPoints;
+  if (!sub || !['Underline', 'StrikeOut', 'Squiggly'].includes(sub) || !qps || qps.length < 8) return null;
+  const yFrac = sub === 'StrikeOut' ? 0.5 : 0.92;
+  const segs: [number, number][][] = [];
+  for (let i = 0; i + 3 < qps.length; i += 4) {
+    const tl = qps[i], tr = qps[i + 1], bl = qps[i + 2], br = qps[i + 3];
+    const start: [number, number] = [tl[0] + (bl[0] - tl[0]) * yFrac, tl[1] + (bl[1] - tl[1]) * yFrac];
+    const end: [number, number] = [tr[0] + (br[0] - tr[0]) * yFrac, tr[1] + (br[1] - tr[1]) * yFrac];
+    segs.push([start, end]);
+  }
+  return segs.length ? segs : null;
+}
 
 export class Renderer {
   private outlines=new BudgetCache<Item,{points:Item['points'];key:string;outline:number[][]}>(24*1024*1024);
@@ -110,13 +125,13 @@ export class Renderer {
   async objects(ctx: CanvasRenderingContext2D, p: Page, book: Notebook, showResolved = true) {
     for (const o of sortItemsByLayer(p.items, p)) {
       if (!isItemVisibleOnPage(o, p, showResolved)) continue;
-      const img = o.resource ? await this.image(o.resource,book) : undefined;
-      this.draw(ctx,o,img);
+      const img = o.resource ? await this.image(o.resource,book).catch(()=>undefined) : undefined;
+      this.draw(ctx,o,img,itemLayerOpacity(o,p));
     }
   }
-  draw(ctx: CanvasRenderingContext2D, o: Item, img?: HTMLImageElement) {
+  draw(ctx: CanvasRenderingContext2D, o: Item, img?: HTMLImageElement, opacityScale = 1) {
     ctx.save(); ctx.translate(o.x+o.w/2,o.y+o.h/2); ctx.rotate(o.rotation*Math.PI/180); ctx.translate(-o.w/2,-o.h/2);
-    ctx.scale(o.w/o.bw,o.h/o.bh); ctx.globalAlpha=o.opacity; ctx.fillStyle=o.color; ctx.strokeStyle=o.color;
+    ctx.scale(o.w/o.bw,o.h/o.bh); ctx.globalAlpha=Math.max(0,Math.min(1,o.opacity*opacityScale)); ctx.fillStyle=o.color; ctx.strokeStyle=o.color;
     const w=o.bw,h=o.bh; ctx.lineWidth=o.width??2; ctx.lineCap='round'; ctx.lineJoin='round';
     if(o.pdfMarkup?.subtype==='Highlight')ctx.globalCompositeOperation='multiply';
     if(o.pdfNative?.baselineStyle&&img&&o.pdfNative.baselineStyle===nativeTextStyle(o)){ctx.drawImage(img,0,0,w,h);ctx.restore();return;}
@@ -124,7 +139,20 @@ export class Renderer {
       const profile=o.ink,style=o.strokeStyle??profile?.style??'solid';
       const lineMarkup=!o.frozenInk&&['Underline','StrikeOut','Squiggly'].includes(o.pdfMarkup?.subtype??'');
       if(o.eraseMasks?.length||o.frozenInk&&style!=='solid'){const cached=this.clip(o);if(cached.inkPath)ctx.clip(cached.inkPath,'evenodd');ctx.clip(cached.path,'evenodd');}
-      if(lineMarkup||style!=='solid'){if(lineMarkup)ctx.lineWidth=o.width??1.5;if(style!=='solid')ctx.setLineDash(style==='dashed'?[ctx.lineWidth*4,ctx.lineWidth*2]:[.1,ctx.lineWidth*2]);const points=o.points??[];if(points.length){ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);if(points.length===2||lineMarkup){for(const p of points.slice(1))ctx.lineTo(p[0],p[1]);}else if(points.length>2){for(let i=1;i<points.length-1;i++){const mx=(points[i][0]+points[i+1][0])/2,my=(points[i][1]+points[i+1][1])/2;ctx.quadraticCurveTo(points[i][0],points[i][1],mx,my);}const last=points[points.length-1];ctx.lineTo(last[0],last[1]);}ctx.stroke();}ctx.restore();return;}
+      if(lineMarkup||style!=='solid'){
+        if(lineMarkup)ctx.lineWidth=o.width??1.5;
+        if(style!=='solid')ctx.setLineDash(style==='dashed'?[ctx.lineWidth*4,ctx.lineWidth*2]:[.1,ctx.lineWidth*2]);
+        const multi=lineMarkup?multiQuadLineSegments(o):null;
+        if(multi){
+          ctx.beginPath();
+          for(const [a,b] of multi){ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);}
+          ctx.stroke();
+          ctx.restore();return;
+        }
+        const points=o.points??[];
+        if(points.length){ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);if(points.length===2||lineMarkup){for(const p of points.slice(1))ctx.lineTo(p[0],p[1]);}else if(points.length>2){for(let i=1;i<points.length-1;i++){const mx=(points[i][0]+points[i+1][0])/2,my=(points[i][1]+points[i+1][1])/2;ctx.quadraticCurveTo(points[i][0],points[i][1],mx,my);}const last=points[points.length-1];ctx.lineTo(last[0],last[1]);}ctx.stroke();}
+        ctx.restore();return;
+      }
       if(o.pen==='pencil'){const pat=this.pencilPattern(ctx,o.color);if(pat)ctx.fillStyle=pat;}
       if(o.frozenInk){const cached=this.clip(o);ctx.fill(cached.inkPath??cached.path,'evenodd');ctx.restore();return;}
       const pts = this.strokeOutline(o);
@@ -132,6 +160,20 @@ export class Renderer {
     } else if (o.kind==='image' && img) {
       if(o.flipX||o.flipY){ctx.translate(o.flipX?w:0,o.flipY?h:0);ctx.scale(o.flipX?-1:1,o.flipY?-1:1);}
       const c=o.crop; if(c) ctx.drawImage(img,c.x*img.width,c.y*img.height,c.w*img.width,c.h*img.height,0,0,w,h); else ctx.drawImage(img,0,0,w,h);
+    } else if (o.kind==='formula') {
+      if(img){
+        ctx.drawImage(img,0,0,w,h);
+      }else{
+        ctx.save();
+        ctx.strokeStyle='#94a3b866';ctx.lineWidth=1;ctx.setLineDash([4,3]);ctx.strokeRect(1,1,Math.max(0,w-2),Math.max(0,h-2));ctx.setLineDash([]);
+        const size=o.fontSize??20;
+        ctx.font=`italic ${size}px "Cambria Math", "STIX Two Math", serif`;
+        ctx.fillStyle=o.color;ctx.textAlign='center';ctx.textBaseline='middle';
+        const lines=wrapText(o.text??'',Math.max(1,w-16),t=>ctx.measureText(t).width),step=size*1.3;
+        let y=h/2-((lines.length-1)*step)/2;
+        for(const line of lines){ctx.fillText(line,w/2,y);y+=step;}
+        ctx.restore();
+      }
     } else if(o.kind==='shape') {
       ctx.beginPath();
       ctx.setLineDash(o.strokeStyle==='dashed'?[ctx.lineWidth*4,ctx.lineWidth*2]:o.strokeStyle==='dotted'?[.1,ctx.lineWidth*2]:[]);

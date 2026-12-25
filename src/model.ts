@@ -12,6 +12,7 @@ export interface Layer {
   name: string;
   visible: boolean;
   locked: boolean;
+  opacity?: number;
 }
 export interface PageMargins {
   left: number;
@@ -19,8 +20,17 @@ export interface PageMargins {
   top: number;
   bottom: number;
 }
+export interface AudioNote {
+  id: string;
+  title: string;
+  vaultPath: string;
+  mime?: string;
+  created: string;
+  durationMs: number;
+  pageId?: string;
+}
 export interface Item {
-  id: string; kind: 'stroke' | 'shape' | 'text' | 'image' | 'link' | 'table' | 'sticky' | 'tape';
+  id: string; kind: 'stroke' | 'shape' | 'text' | 'image' | 'link' | 'table' | 'sticky' | 'tape' | 'formula';
   x: number; y: number; w: number; h: number; rotation: number; bw: number; bh: number;
   color: string; opacity: number; locked?: boolean; group?: string; layerId?: string;
   points?: Point[]; pen?: Pen; width?: number; shape?: Shape;
@@ -38,6 +48,7 @@ export interface Item {
   crop?: { x: number; y: number; w: number; h: number };
   flipX?: boolean; flipY?: boolean;
   ink?:InkProfile; strokeStyle?:StrokeStyle; fill?:boolean; backgroundColor?:string; lineHeight?:number; resolved?:boolean; revealed?:boolean;
+  recordedAt?: { audioId: string; startMs: number; endMs: number };
 }
 export interface Page {
   id: string; title: string; width: number; height: number; paper: Paper;
@@ -73,6 +84,28 @@ export interface Notebook {
   created: string; modified: string; pages: Page[]; resources: Record<string, Resource>;
   coverStyle?:string; spineColor?:string; hasCover?:boolean; language?:string;
   mode?: BookMode; viewport?: Viewport; bookmarks?: ViewportBookmark[];
+  audioNotes?: AudioNote[];
+}
+export function normalizeHexColor(color: string | undefined, fallback = '#000000'): string {
+  const raw = (color ?? '').trim();
+  if (/^#[0-9a-f]{3}$/i.test(raw)) {
+    return `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`.toLowerCase();
+  }
+  if (/^#[0-9a-f]{6}$/i.test(raw)) return raw.toLowerCase();
+  if (/^#[0-9a-f]{8}$/i.test(raw)) return raw.slice(0, 7).toLowerCase();
+  return fallback;
+}
+export function hexToRgb01(color: string | undefined): [number, number, number] {
+  const hex = normalizeHexColor(color, '#000000');
+  return [
+    parseInt(hex.slice(1, 3), 16) / 255,
+    parseInt(hex.slice(3, 5), 16) / 255,
+    parseInt(hex.slice(5, 7), 16) / 255,
+  ];
+}
+export function contrastColor(color: string | undefined): '#000000' | '#ffffff' {
+  const [r, g, b] = hexToRgb01(color);
+  return (r * 255 * 0.299 + g * 255 * 0.587 + b * 255 * 0.114) > 150 ? '#000000' : '#ffffff';
 }
 export const uid = () => crypto.randomUUID();
 export const clone = <T>(value: T): T => structuredClone(value);
@@ -116,6 +149,23 @@ export function parseBook(text: string): Notebook {
     b.viewport ??= { x: 0, y: 0, zoom: 1, showGuides: false };
     b.bookmarks ??= [];
   }
+  if (b.audioNotes !== undefined) {
+    if (!Array.isArray(b.audioNotes)) {
+      delete b.audioNotes;
+    } else {
+      b.audioNotes = b.audioNotes.filter((a: any) =>
+        a && typeof a === 'object' && typeof a.id === 'string' && a.id.trim()
+        && typeof a.vaultPath === 'string' && a.vaultPath.trim(),
+      ).map((a: any) => ({
+        id: a.id.trim(),
+        title: typeof a.title === 'string' && a.title.trim() ? a.title.trim() : '录音笔记',
+        vaultPath: a.vaultPath.trim(),
+        created: typeof a.created === 'string' ? a.created : new Date().toISOString(),
+        durationMs: Number.isFinite(a.durationMs) && a.durationMs >= 0 ? a.durationMs : 0,
+        ...(typeof a.pageId === 'string' && a.pageId ? { pageId: a.pageId } : {}),
+      }));
+    }
+  }
   for (const p of b.pages) {
     if (!p.id || !Number.isFinite(p.width) || !Number.isFinite(p.height) || p.width < 10 || p.height < 10 || p.width > 10000 || p.height > 10000 || !Array.isArray(p.items)) throw new Error('页面数据不完整，原文件未被修改。');
     p.ocr ??= ''; p.pdfText ??= ''; p.tags ??= []; p.spacing ??= 28;
@@ -133,13 +183,19 @@ export function parseBook(text: string): Notebook {
     if(p.layers!==undefined){
       if(!Array.isArray(p.layers)){delete p.layers;delete p.activeLayerId;}
       else{
-        p.layers=p.layers.filter((l:any)=>l&&typeof l==='object'&&typeof l.id==='string'&&l.id.trim()&&typeof l.name==='string').map((l:any)=>({id:l.id.trim(),name:l.name.trim()||'图层',visible:l.visible!==false,locked:Boolean(l.locked)}));
+        p.layers=p.layers.filter((l:any)=>l&&typeof l==='object'&&typeof l.id==='string'&&l.id.trim()&&typeof l.name==='string').map((l:any)=>({
+          id:l.id.trim(),
+          name:l.name.trim()||'图层',
+          visible:l.visible!==false,
+          locked:Boolean(l.locked),
+          ...(typeof l.opacity==='number'&&Number.isFinite(l.opacity)?{opacity:Math.max(0.05,Math.min(1,l.opacity))}:{}),
+        }));
         if(!p.layers.length){delete p.layers;delete p.activeLayerId;}
         else if(typeof p.activeLayerId!=='string'||!p.layers.some((l:any)=>l.id===p.activeLayerId))p.activeLayerId=p.layers[0].id;
       }
     }
     for (const o of p.items) {
-      if (!['stroke','shape','text','image','link','table','sticky','tape'].includes(o.kind) || ![o.x,o.y,o.w,o.h,o.bw,o.bh,o.rotation].every(Number.isFinite) || o.bw <= 0 || o.bh <= 0) throw new Error('对象数据不完整，原文件未被修改。');
+      if (!['stroke','shape','text','image','link','table','sticky','tape','formula'].includes(o.kind) || ![o.x,o.y,o.w,o.h,o.bw,o.bh,o.rotation].every(Number.isFinite) || o.bw <= 0 || o.bh <= 0) throw new Error('对象数据不完整，原文件未被修改。');
       if(typeof o.color!=='string'||!o.color)o.color='#000000';
       if(o.layerId!==undefined&&(typeof o.layerId!=='string'||!o.layerId.trim()))delete o.layerId;
       if(o.text!==undefined&&typeof o.text!=='string')o.text=typeof o.text==='number'||typeof o.text==='boolean'?String(o.text):'';
@@ -149,6 +205,11 @@ export function parseBook(text: string): Notebook {
       if(o.width!==undefined&&(!Number.isFinite(o.width)||o.width<0))o.width=2;
       if(o.flipX!==undefined&&typeof o.flipX!=='boolean')delete o.flipX;
       if(o.flipY!==undefined&&typeof o.flipY!=='boolean')delete o.flipY;
+      if(o.recordedAt!==undefined){
+        const r=o.recordedAt;
+        if(!r||typeof r!=='object'||Array.isArray(r)||typeof r.audioId!=='string'||!r.audioId||!Number.isFinite(r.startMs)||!Number.isFinite(r.endMs))delete o.recordedAt;
+        else o.recordedAt={audioId:r.audioId,startMs:Math.max(0,r.startMs),endMs:Math.max(Math.max(0,r.startMs),r.endMs)};
+      }
       if (o.points && (!Array.isArray(o.points) || o.points.some((p: unknown) => !Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)))) throw new Error('笔迹数据不完整。');
       if(o.eraseMasks&&(!Array.isArray(o.eraseMasks)||o.eraseMasks.some((polygon:unknown)=>!Array.isArray(polygon)||polygon.some((ring:unknown)=>!Array.isArray(ring)||ring.some((p:unknown)=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite))))))throw new Error('擦除数据不完整。');
       if(o.frozenInk&&(!Array.isArray(o.frozenInk)||o.frozenInk.some((r:unknown)=>!Array.isArray(r)||r.some((p:unknown)=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite)))))throw new Error('笔迹轮廓数据不完整。');

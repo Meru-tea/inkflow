@@ -4,12 +4,14 @@ import {
   MarkdownRenderChild,
   Plugin,
   TFile,
+  WorkspaceLeaf,
   normalizePath,
   parseLinktext,
 } from 'obsidian';
-import { Notebook, Page, ViewportBookmark, NOTEBOOK_EXTENSIONS, isInfiniteBook, isNotebookExtension, parseBook } from './model';
+import { Notebook, Page, ViewportBookmark, NOTEBOOK_EXTENSIONS, isInfiniteBook, isNotebookExtension, isPdfExtension, parseBook } from './model';
 import { Rect, clampInfiniteZoom, contentBounds, renderInfiniteExportCanvas } from './infinite';
 import { PDFs } from './pdf';
+import { readPdfSidecar } from './pdf-sidecar';
 import { Renderer } from './render';
 import { icon } from './icons';
 
@@ -24,12 +26,16 @@ export interface EmbedCacheEntry {
   height: number;
   label: string;
   targetId?: string;
+  targetPageIndex?: number;
   isInfinite: boolean;
+  isPdf?: boolean;
 }
 
 export interface EmbedPluginHost {
   app: App;
   asset: (path: string) => string;
+  settings?: { showResolved?: boolean; pdfAnnotationFolder?: string };
+  openPdfInInkFlow?: (file: TFile, leaf?: WorkspaceLeaf, target?: { pageId?: string; pageNum?: number }) => Promise<unknown>;
   registerMarkdownPostProcessor: Plugin['registerMarkdownPostProcessor'];
   registerMarkdownCodeBlockProcessor: Plugin['registerMarkdownCodeBlockProcessor'];
   registerEvent: Plugin['registerEvent'];
@@ -160,6 +166,7 @@ class PenbookEmbedChild extends MarkdownRenderChild {
   ) {
     super(containerEl);
     this.trackedPath = file.path;
+    this.manager.claimHost(containerEl);
   }
 
   onload(): void {
@@ -194,6 +201,7 @@ class PenbookEmbedChild extends MarkdownRenderChild {
   }
 
   onunload(): void {
+    this.manager.releaseHost(this.containerEl);
     this.manager.untrackChild(this, this.trackedPath);
   }
 }
@@ -213,6 +221,7 @@ export class PenbookEmbedManager {
   private inFlight = new Map<string, Promise<EmbedCacheEntry>>();
   private mountedByPath = new Map<string, Set<PenbookEmbedChild>>();
   private activeChildren = new Set<PenbookEmbedChild>();
+  private mountedHosts = new WeakSet<HTMLElement>();
   private containerEpochs = new WeakMap<HTMLElement, number>();
   private unregisterEmbed?: () => void;
   private registered = false;
@@ -237,6 +246,18 @@ export class PenbookEmbedManager {
 
   get cacheSize(): number {
     return this.cache.size;
+  }
+
+  claimHost(el: HTMLElement): void {
+    this.mountedHosts.add(el);
+  }
+
+  releaseHost(el: HTMLElement): void {
+    this.mountedHosts.delete(el);
+  }
+
+  hasHost(el: HTMLElement): boolean {
+    return this.mountedHosts.has(el) || Boolean(el.classList?.contains('pb-embed-host'));
   }
 
   mountedCount(filePath?: string): number {
@@ -354,7 +375,7 @@ export class PenbookEmbedManager {
     }
 
     for (const embedEl of embeds) {
-      if (embedEl.classList?.contains('pb-embed-host')) continue;
+      if (this.hasHost(embedEl)) continue;
       const rawSrc = embedEl.getAttribute('src')?.trim();
       if (!rawSrc) continue;
       const { path, subpath } = parseLinktext(rawSrc);
@@ -382,9 +403,9 @@ export class PenbookEmbedManager {
         })())
       : null;
 
-    if (!dest || !isNotebookExtension(dest.extension)) {
+    if (!dest || (!isNotebookExtension(dest.extension) && !isPdfExtension(dest.extension))) {
       el.empty();
-      el.createDiv({ cls: 'pb-embed-error', text: '找不到 InkFlow 笔记本' });
+      el.createDiv({ cls: 'pb-embed-error', text: '找不到 InkFlow 笔记本或 PDF 文件' });
       return;
     }
 
@@ -405,14 +426,15 @@ export class PenbookEmbedManager {
     this.containerEpochs.set(container, epoch);
     const normSubpath = cleanSubpath(subpath);
     const mtime = file.stat?.mtime ?? 0;
-    const key = `${file.path}:${mtime}:${normSubpath}`;
+    const showResolved = Boolean(this.plugin?.settings?.showResolved);
+    const key = `${file.path}:${mtime}:${normSubpath}:${showResolved ? '1' : '0'}`;
 
     try {
       let entry = this.getCache(key);
       if (!entry) {
         let task = this.inFlight.get(key);
         if (!task) {
-          task = this.renderCacheEntry(app, file, normSubpath, mtime)
+          task = this.renderCacheEntry(app, file, normSubpath, mtime, showResolved)
             .then(rendered => {
               if (!this.disposed) this.setCache(key, file.path, rendered);
               return rendered;
@@ -447,7 +469,7 @@ export class PenbookEmbedManager {
 
     const header = card.createDiv({ cls: 'pb-embed-header' });
     const badge = header.createSpan({ cls: 'pb-embed-badge' });
-    icon(badge, entry.isInfinite ? 'infinite' : 'notebook', 14);
+    icon(badge, entry.isPdf ? 'pdf' : (entry.isInfinite ? 'infinite' : 'notebook'), 14);
     badge.createSpan({ cls: 'pb-embed-title', text: entry.label });
 
     const openBtn = header.createEl('button', {
@@ -469,6 +491,13 @@ export class PenbookEmbedManager {
 
     const openAndJump = async (newLeaf = false) => {
       const leaf = app.workspace.getLeaf(newLeaf);
+      if (entry.isPdf && typeof this.plugin?.openPdfInInkFlow === 'function') {
+        await this.plugin.openPdfInInkFlow(file, leaf, {
+          pageId: entry.targetId,
+          pageNum: entry.targetPageIndex !== undefined ? entry.targetPageIndex + 1 : undefined,
+        });
+        return;
+      }
       await leaf.openFile(file);
       const view = leaf.view as unknown as {
         goToId?: (id: string) => void;
@@ -505,14 +534,78 @@ export class PenbookEmbedManager {
     file: TFile,
     normSubpath: string,
     mtime: number,
+    showResolved = false,
   ): Promise<EmbedCacheEntry> {
     if (!this.pdfs) {
       const assetFn = this.plugin?.asset ? (p: string) => this.plugin!.asset(p) : (p: string) => p;
       this.pdfs = new PDFs(assetFn, path => this.readVaultBinary(app, path));
     }
 
-    const raw = await app.vault.read(file);
-    const book = parseBook(raw);
+    const isPdf = isPdfExtension(file.extension);
+    let book: Notebook;
+    if (isPdf) {
+      const saved = await readPdfSidecar(app, file.path, this.plugin?.settings?.pdfAnnotationFolder);
+      if (saved) {
+        book = parseBook(saved);
+        const pdfResources = Object.values(book.resources).filter(r => r.type === 'pdf' && r.vaultPath);
+        if (pdfResources.length === 1) pdfResources[0].vaultPath = normalizePath(file.path);
+      } else {
+        const numMatch = /^p?(\d+)$/i.exec(normSubpath);
+        const pageNum = Math.max(1, numMatch ? Number.parseInt(numMatch[1], 10) : 1);
+        const resKey = 'pdf-src';
+        const shellBook: Notebook = {
+          format: 'inkflow',
+          version: 1,
+          title: file.basename,
+          tags: [],
+          created: new Date().toISOString(),
+          modified: new Date().toISOString(),
+          cover: '#2b579a',
+          mode: 'paged',
+          pages: [],
+          resources: {
+            [resKey]: {
+              type: 'pdf',
+              name: file.name,
+              mime: 'application/pdf',
+              data: '',
+              size: file.stat?.size ?? 0,
+              vaultPath: normalizePath(file.path),
+            },
+          },
+        };
+        const dim = await this.pdfs.withDocument(resKey, shellBook, async pdf => {
+          const clamped = Math.min(pageNum, Math.max(1, pdf.numPages));
+          const pdfPage = await pdf.getPage(clamped);
+          try {
+            const vp = pdfPage.getViewport({ scale: 1 });
+            return { clamped, width: Math.round(vp.width), height: Math.round(vp.height) };
+          } finally {
+            pdfPage.cleanup();
+          }
+        });
+        shellBook.pages = [{
+          id: `pdf-p${dim.clamped}`,
+          title: `第 ${dim.clamped} 页`,
+          tags: [],
+          paper: 'blank',
+          color: '#ffffff',
+          width: dim.width,
+          height: dim.height,
+          spacing: 28,
+          items: [],
+          bookmark: false,
+          ocr: '',
+          pdfText: '',
+          background: { resource: resKey, page: dim.clamped - 1 },
+        }];
+        book = shellBook;
+      }
+    } else {
+      const raw = await app.vault.read(file);
+      book = parseBook(raw);
+    }
+
     const target = resolveEmbedTarget(book, normSubpath);
 
     const rw = target.mode === 'paged' ? target.page.width : Math.max(10, target.region.w);
@@ -521,18 +614,19 @@ export class PenbookEmbedManager {
 
     const canvas =
       target.mode === 'infinite'
-        ? await renderInfiniteExportCanvas(target.page, book, this.renderer, target.region, scale, 'all')
-        : await this.pdfs.canvas(target.page, book, this.renderer, scale, 'all');
+        ? await renderInfiniteExportCanvas(target.page, book, this.renderer, target.region, scale, 'all', showResolved)
+        : await this.pdfs.canvas(target.page, book, this.renderer, scale, 'all', undefined, showResolved);
 
     const { dataUrl, width, height } = await canvasToPngDataUrl(canvas);
     const isInfinite = target.mode === 'infinite';
+    const targetPageIndex = target.mode === 'paged' ? target.pageIndex : undefined;
     const subLabel = isInfinite
       ? (target.bookmark ? (target.bookmark.title.trim() || '视角书签') : '无界笔记')
       : (target.page.title.trim() || `第 ${target.pageIndex + 1} 页`);
     const label = `${book.title} · ${subLabel}`;
     const targetId = isInfinite ? target.bookmark?.id : target.page.id;
 
-    return { mtime, dataUrl, width, height, label, targetId, isInfinite };
+    return { mtime, dataUrl, width, height, label, targetId, targetPageIndex, isInfinite, isPdf };
   }
 
   private getCache(key: string): EmbedCacheEntry | undefined {

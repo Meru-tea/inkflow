@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.0
+
+- **New Offline Productivity Features**:
+  - **Interactive Visual Crop Overlay**: Drag 8 handles directly on images and PDF pages with live percentage readouts to crop cleanly without manual coordinate math (`src/crop-overlay.ts`).
+  - **Offline LaTeX Math Formula Objects**: Insert and edit LaTeX formulas (`F`) rendered offline via Obsidian's bundled MathJax into crisp standalone vector SVG resources (with offline fallback SVG), searchable and exportable to PDF/SVG (`src/formula.ts`).
+  - **Virtual Drafting Ruler**: Toggleable, draggable, and 15°-snapping on-page ruler (`G`) with cm/px graduation ticks and live pen-edge snapping + stroke length readout (`src/ruler.ts`).
+  - **Area Excerpt Tool**: Drag any rectangular region on a page or PDF to save a high-resolution PNG snapshot into your vault, copy an Obsidian Markdown snippet with a stable page backlink, or append directly to a chosen Markdown note (`src/excerpt.ts`).
+  - **Annotation Digest & Incremental Markdown Sync**: Export highlights, underlines, sticky notes, formulas, and page OCR summaries grouped by page, color, or outline chapter, and incrementally re-sync inside `<!-- inkflow-sync:start/end -->` markers while preserving manual writing (`src/annotation-export.ts`).
+  - **Local Audio Recording & Ink Timeline Replay**: Record offline vault audio via `MediaRecorder` while strokes automatically attach `recordedAt` timestamps; replay highlights strokes in sync and clicking stamped strokes seeks audio (`src/audio-sync.ts`).
+  - **Active Recall Review Mode & Spaced Repetition Flashcards**: Non-destructively cover mask tapes and answer/mask layers for active recall review (step-reveal, 3-second auto-rehide, peek answer layers, exact state restoration on exit/save) and export Obsidian Spaced Repetition flashcards (`src/review-mode.ts`).
+  - **Eye-Care Reading Filters & Page OCR / Summary**: Toggle non-destructive warm sepia / inverted dark reading filters (never mutating saved or exported colors), and edit searchable per-page summaries (`page.ocr`) with optional desktop-only offline CLI OCR via safe shell-free `execFile` (`src/ocr.ts`).
+- **Existing Feature Upgrades**:
+  - **PDF Reading & Markup**: Merge multi-line PDF selections into unified multi-quad markup items, support vertical CJK text column merging, upgrade the sidebar into 4 tabs (Pages / TOC / Bookmarks / Annotations), and export custom `page.outline` headings into PDF bookmarks.
+  - **Drawing & Manipulation**: Live straight-line preview with ±8° snapping to 0°/45°/90°, 8-handle resize frame with image/formula aspect-ratio lock + 15° rotation snap + dimension/angle HUD, full brush-style eyedropper, and direct on-canvas Zoom Box dragging.
+  - **Complete Layer Controls**: Rename layers, reorder up/down, adjust per-layer opacity (10%–100%, reflected on canvas, SVG, and PDF export), move current selection to a layer, merge down, and clear layer.
+  - **Markdown Embeds & Links**: Deduplicated embed mounting via `WeakSet`, direct ```` ```inkflow ```` embedding of annotated PDF pages with click-to-jump, and vault note/PDF picker when inserting links.
+  - **Search & Library Navigation**: Search indexes formulas, `pdfMarkup.contents`, and `page.ocr` while excluding hidden layers; Library search displays clickable page-level match pills that jump straight to the matching page.
+  - **Immersive Mobile Experience**: Draggable floating pen pill in immersive mode, pan inertia speed clamping, multi-touch tap guards, and crisp pen-after-pinch redraw.
+  - **Engineering & CI**: Added unified `npm test` runner (`scripts/run-tests.mjs`), comprehensive `scripts/check-v080.mjs`, `versions.json` verification in `package-release.mjs`, clean runtime-only license packaging in `build.mjs`, PR/Push CI workflow (`.github/workflows/ci.yml`), and test-gated single-trigger release workflow.
+- **High & Medium Priority Bug Fixes**:
+  - Capped cumulative `expandPageMargins` (<= 4000 px/side, <= 10000 px total), fixed plain-page `resetPageMargins`, and clamped `cropPage` `backgroundCrop` within `[0, 1]` when margins are present.
+  - Added `&pageNum=` fallback and deferred `pendingPageTarget` jump for `obsidian://inkflow` PDF links across sessions and reloads.
+  - Fixed sticker import image cache collision by isolating decode keys per import.
+  - Preserved hidden-layer items, `layers`, `activeLayerId`, `ocr`, and `audioNotes` during PDF source write-back, and synchronized hidden-layer/resolved filtering across PDF, PNG, SVG, and infinite canvas exports.
+  - Fixed eraser takeover tool restoration, incremental undo/redo item diffing & toolbar sync, rotated PDF text layer & multi-page selection repaint, Zoom Box aspect sync & S Pen eraser/straight-line/scribble parity, layer/page lock enforcement across align/flip/connectors/delete/clear/properties, tooltip `MutationObserver` cleanup, 3/8-digit hex normalization & WCAG contrast, and `.pb-root` overlay positioning + batch/lock badge spacing.
+
 ## 0.7.0
 
 - **Global Uniform Pixel-Size Eraser**:

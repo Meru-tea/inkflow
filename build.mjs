@@ -1,5 +1,5 @@
 import { build, context } from 'esbuild';
-import { mkdir, copyFile, cp, readFile } from 'node:fs/promises';
+import { mkdir, copyFile, cp, readFile, rm } from 'node:fs/promises';
 const out = 'release/inkflow';
 await mkdir(out, { recursive: true });
 const eraserBuild=await build({entryPoints:['src/erase-worker.ts'],bundle:true,write:false,format:'iife',platform:'browser',target:'es2022',minify:true});
@@ -10,6 +10,7 @@ await copyFile('manifest.json', `${out}/manifest.json`);
 await copyFile('styles.css', `${out}/styles.css`);
 await copyFile('LICENSE', `${out}/LICENSE`);
 await copyFile('THIRD_PARTY_NOTICES.md', `${out}/THIRD_PARTY_NOTICES.md`);
+await rm(`${out}/licenses`, { recursive: true, force: true });
 await mkdir(`${out}/licenses`, { recursive: true });
 await copyFile('node_modules/@phosphor-icons/core/LICENSE', `${out}/licenses/phosphor-icons.txt`);
 await copyFile('node_modules/pdfjs-dist/LICENSE', `${out}/licenses/pdfjs.txt`);
@@ -17,9 +18,6 @@ await copyFile('node_modules/pdf-lib/LICENSE.md', `${out}/licenses/pdf-lib.txt`)
 await copyFile('node_modules/perfect-freehand/LICENSE', `${out}/licenses/perfect-freehand.txt`);
 await copyFile('node_modules/clipper-lib/clipper.js', `${out}/licenses/clipper-lib.js`);
 await copyFile('licenses/clipper-lib-BSL-1.0.txt', `${out}/licenses/clipper-lib-BSL-1.0.txt`);
-await copyFile('node_modules/polygon-clipping/LICENSE.md', `${out}/licenses/polygon-clipping.txt`);
-await copyFile('node_modules/robust-predicates/LICENSE', `${out}/licenses/robust-predicates.txt`);
-await copyFile('licenses/splaytree.txt', `${out}/licenses/splaytree.txt`);
 await copyFile('node_modules/@pdf-lib/standard-fonts/LICENSE.md', `${out}/licenses/pdf-lib-standard-fonts.txt`);
 await copyFile('node_modules/@pdf-lib/upng/LICENSE', `${out}/licenses/pdf-lib-upng.txt`);
 await copyFile('node_modules/pako/LICENSE', `${out}/licenses/pako.txt`);

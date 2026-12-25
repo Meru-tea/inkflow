@@ -92,6 +92,7 @@ export function form(app:App,title:string,fields:Field[],confirm='确定'):Promi
         this.titleEl.setText(title);
         for(const f of fields){const s=new Setting(this.contentEl).setName(f.name);
           if(f.options)s.addDropdown(d=>d.addOptions(f.options!).setValue(f.value).onChange(v=>this.values[f.key]=v));
+          else if(f.type==='color')colorControl(s.controlEl,f.value,v=>this.values[f.key]=v);
           else if(f.type==='textarea')s.addTextArea(t=>t.setValue(f.value).onChange(v=>this.values[f.key]=v));
           else s.addText(t=>{t.inputEl.type=f.type??'text';t.setValue(f.value).onChange(v=>this.values[f.key]=v);});
         }

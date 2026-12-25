@@ -23,6 +23,8 @@ const obsidianShimPlugin = {
         export const normalizePath = p => String(p).replace(/^\\/+/, '').replace(/\\/+/g, '/');
         export const setIcon = () => {};
         export const addIcon = () => {};
+        export const loadMathJax = async () => {};
+        export const renderMath = () => null;
       `,
       loader: 'js',
     }));
@@ -37,7 +39,7 @@ const bundle = await build({
       import { PDFDocument } from 'pdf-lib';
       import { SHORTCUTS, EDIT_ACTIONS, SELECTION_ACTIONS, shortcutAction, shortcutHint } from './src/shortcuts';
       import { pageAtOffset } from './src/page-navigation';
-      import { NOTEBOOK_EXT, isNotebookExtension, isPdfExtension, newBook, newPage, parseBook, item, stroke, contains, localPoint, inPolygon, encode, decode, resourceUrl, clone, uid, isInfiniteBook, normalizeInfinitePaper, DEFAULT_INK } from './src/model';
+      import { NOTEBOOK_EXT, isNotebookExtension, isPdfExtension, newBook, newPage, parseBook, item, stroke, contains, localPoint, inPolygon, encode, decode, resourceUrl, contrastColor, clone, uid, isInfiniteBook, normalizeInfinitePaper, DEFAULT_INK } from './src/model';
       import { copyPages } from './src/page-transfer';
       import { selectionClipboard, pasteItems } from './src/selection-clipboard';
       import { historyWeight, SnapshotStore } from './src/history';
@@ -53,10 +55,18 @@ const bundle = await build({
       import { ZoomBoxController, clampZoomBox, defaultZoomBox, advanceZoomBox, newlineZoomBox, zoomBoxLocalToPage } from './src/zoom-box';
       import { wrapText } from './src/table';
       import { DEFAULT_PEN_FAVORITES, MAX_PEN_FAVORITES, normalizePenFavorites, upsertPenFavorite, renderPenFavoritesDock } from './src/pen-favorites';
-      import { DEFAULT_LAYER_ID, getPageLayers, ensurePageLayers, activeLayerIdFor, itemLayer, isItemVisibleOnPage, isItemLockedOnPage, isActiveLayerWritable, sortItemsByLayer, openLayersPopover } from './src/layers';
+      import { DEFAULT_LAYER_ID, getPageLayers, ensurePageLayers, activeLayerIdFor, itemLayer, itemLayerOpacity, isItemVisibleOnPage, isItemLockedOnPage, isActiveLayerWritable, sortItemsByLayer, openLayersPopover } from './src/layers';
       import { ElementLibrary, normalizeAssetBounds, openElementsPopover } from './src/elements';
       import { applyPdfCrop } from './src/pdf-annotations';
       import { createPdfPageShells, loadPdfPageLinks } from './src/pdf-import';
+      import { openVisualCropOverlay } from './src/crop-overlay';
+      import { openFormulaModal, renderLatexToSvg } from './src/formula';
+      import { VirtualRulerOverlay, createDefaultRuler, snapPointToRuler } from './src/ruler';
+      import { appendExcerptToNote, cropCanvasRegionToPng, formatExcerptMarkdown } from './src/excerpt';
+      import { buildAnnotationMarkdown, collectBookAnnotations, mergeSyncedSection } from './src/annotation-export';
+      import { AudioReplayBar, findItemsAtAudioTime, formatAudioTime, resolveVaultResourceUrl, startLocalAudioRecording } from './src/audio-sync';
+      import { ReviewModeSession, buildSpacedRepetitionCards } from './src/review-mode';
+      import { openPageOcrModal } from './src/ocr';
 
       const formatEmbedLink = (p, id) => '![[' + p + (id ? '#' + id : '') + ']]';
       const PEN_ICONS = { fountain: '', ballpoint: '', brush: '', pencil: '', highlighter: '' };
@@ -64,7 +74,7 @@ const bundle = await build({
       const ERASER_ICONS = { stroke: '', pixel: '' };
       const SELECT_ALL_ICON = '', LASER_ICON = '';
       const UI_ICONS = { check: '', close: '', tune: '', eyedropper: '', bold: '', italic: '', alignLeft: '', alignCenter: '', alignRight: '', lineHeight: '', pin: '', tape: '', dot: '', marquee: '' };
-      const ICONS = { rotate: '', lasso: '', guides: '', align: '', flip: '', filter: '', marquee: '', layers: '', sticker: '', zoomBox: '', margins: '', batch: '' };
+      const ICONS = { rotate: '', lasso: '', guides: '', align: '', flip: '', filter: '', marquee: '', layers: '', sticker: '', zoomBox: '', margins: '', batch: '', ruler: '', formula: '', mic: '', play: '', pause: '', review: '', moon: '', excerpt: '', markdown: '', outline: '', eye: '', eyeOff: '', ocr: '' };
       const actionIcon = () => 'settings';
       const FileView = class { async onLoadFile() {} async onUnloadFile() {} };
       const TextFileView = class extends FileView {};
@@ -359,10 +369,10 @@ function makeView(opts = {}) {
   approx(merged[0].w, 72);
 
   const hl = buildPdfMarkupItems(merged, 'Highlight', '#facc15', 'Key insight');
-  assert.equal(hl.length, 2);
+  assert.equal(hl.length, 1);
   assert.equal(hl[0].pdfMarkup?.subtype, 'Highlight');
   assert.equal(hl[0].pdfMarkup?.contents, 'Key insight');
-  assert.equal(hl[0].pdfMarkup?.quadPoints.length, 4);
+  assert.equal(hl[0].pdfMarkup?.quadPoints.length, 8);
 
   const ul = buildPdfMarkupItems(merged, 'Underline', '#ef4444', 'Underline text');
   assert.equal(ul[0].pdfMarkup?.subtype, 'Underline');

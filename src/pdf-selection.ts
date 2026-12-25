@@ -10,20 +10,27 @@ export interface PageRect {
 }
 
 /**
- * Merge adjacent client rects on the same line (mapped to page coordinates)
+ * Merge adjacent client rects on the same line (horizontal) or column (vertical)
  * so PDF text selections produce clean per-line quads instead of per-glyph fragments.
  */
 export function mergeLineRects(raw: readonly PageRect[]): PageRect[] {
   const valid = raw.filter(r => Number.isFinite(r.x) && Number.isFinite(r.y) && r.w > 0.5 && r.h > 0.5);
   if (!valid.length) return [];
-  const sorted = [...valid].sort((a, b) => a.y - b.y || a.x - b.x);
+  const verticalCount = valid.filter(r => r.h > r.w * 1.45).length;
+  const isVertical = valid.length >= 2 && verticalCount > valid.length * 0.6;
+  const sorted = [...valid].sort((a, b) =>
+    isVertical ? (b.x - a.x || a.y - b.y) : (a.y - b.y || a.x - b.x),
+  );
   const merged: PageRect[] = [];
   for (const r of sorted) {
     const prev = merged[merged.length - 1];
     if (prev) {
-      const sameLine = Math.abs((prev.y + prev.h / 2) - (r.y + r.h / 2)) <= Math.max(prev.h, r.h) * 0.55;
-      const closeX = r.x <= prev.x + prev.w + Math.max(prev.h, r.h) * 0.9;
-      if (sameLine && closeX) {
+      const sameRun = isVertical
+        ? Math.abs((prev.x + prev.w / 2) - (r.x + r.w / 2)) <= Math.max(prev.w, r.w) * 0.55
+          && r.y <= prev.y + prev.h + Math.max(prev.w, r.w) * 0.9
+        : Math.abs((prev.y + prev.h / 2) - (r.y + r.h / 2)) <= Math.max(prev.h, r.h) * 0.55
+          && r.x <= prev.x + prev.w + Math.max(prev.h, r.h) * 0.9;
+      if (sameRun) {
         const minX = Math.min(prev.x, r.x);
         const minY = Math.min(prev.y, r.y);
         const maxX = Math.max(prev.x + prev.w, r.x + r.w);
@@ -41,8 +48,8 @@ export function mergeLineRects(raw: readonly PageRect[]): PageRect[] {
 }
 
 /**
- * Build standard InkFlow/PDF markup Items (`Highlight`, `Underline`, `StrikeOut`)
- * from page-space selection rectangles.
+ * Build a single unified InkFlow/PDF markup Item (`Highlight`, `Underline`, `StrikeOut`)
+ * covering all selected lines via multi-quad `quadPoints`, avoiding duplicate per-line comments.
  */
 export function buildPdfMarkupItems(
   rects: readonly PageRect[],
@@ -51,59 +58,79 @@ export function buildPdfMarkupItems(
   contents = '',
 ): Item[] {
   const lines = mergeLineRects(rects);
-  const items: Item[] = [];
+  if (!lines.length) return [];
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let maxLineH = 0;
   for (const r of lines) {
-    const tl: Point = [r.x, r.y, 0.5];
-    const tr: Point = [r.x + r.w, r.y, 0.5];
-    const bl: Point = [r.x, r.y + r.h, 0.5];
-    const br: Point = [r.x + r.w, r.y + r.h, 0.5];
-    const quad: Point[] = [tl, tr, bl, br];
-    if (subtype === 'Highlight') {
-      const midL: Point = [r.x, r.y + r.h / 2, 0.5];
-      const midR: Point = [r.x + r.w, r.y + r.h / 2, 0.5];
-      const o = stroke([midL, midR], color, Math.max(2, r.h), 'highlighter');
-      o.x = r.x;
-      o.y = r.y;
-      o.w = Math.max(1, r.w);
-      o.h = Math.max(1, r.h);
-      o.bw = o.w;
-      o.bh = o.h;
-      o.points = [[0, o.h / 2, 0.5], [o.w, o.h / 2, 0.5]];
-      o.frozenInk = [[[0, 0], [o.w, 0], [o.w, o.h], [0, o.h]]];
-      o.opacity = 0.35;
-      o.pdfMarkup = {
-        subtype: 'Highlight',
-        contents,
-        quadPoints: quad.map(p => [p[0] - o.x, p[1] - o.y, p[2]]),
-      };
-      items.push(o);
-    } else {
-      const yFrac = subtype === 'StrikeOut' ? 0.5 : 0.92;
-      const yPos = r.y + r.h * yFrac;
-      const width = Math.max(1, r.h * 0.09);
-      const linePts: Point[] = [[r.x, yPos, 0.5], [r.x + r.w, yPos, 0.5]];
-      const o = stroke(linePts, color, width, 'ballpoint');
-      const ox = r.x - width;
-      const oy = r.y - width;
-      const ow = Math.max(1, r.w + width * 2);
-      const oh = Math.max(1, r.h + width * 2);
-      o.x = ox;
-      o.y = oy;
-      o.w = ow;
-      o.h = oh;
-      o.bw = ow;
-      o.bh = oh;
-      o.points = linePts.map(p => [p[0] - ox, p[1] - oy, p[2]]);
-      o.opacity = 1;
-      o.pdfMarkup = {
-        subtype,
-        contents,
-        quadPoints: quad.map(p => [p[0] - ox, p[1] - oy, p[2]]),
-      };
-      items.push(o);
-    }
+    minX = Math.min(minX, r.x);
+    minY = Math.min(minY, r.y);
+    maxX = Math.max(maxX, r.x + r.w);
+    maxY = Math.max(maxY, r.y + r.h);
+    maxLineH = Math.max(maxLineH, r.h);
   }
-  return items;
+
+  if (subtype === 'Highlight') {
+    const ox = minX;
+    const oy = minY;
+    const ow = Math.max(1, maxX - minX);
+    const oh = Math.max(1, maxY - minY);
+    const o = stroke([[ox, oy + oh / 2, 0.5], [ox + ow, oy + oh / 2, 0.5]], color, Math.max(2, maxLineH), 'highlighter');
+    o.x = ox;
+    o.y = oy;
+    o.w = ow;
+    o.h = oh;
+    o.bw = ow;
+    o.bh = oh;
+    o.points = [[0, oh / 2, 0.5], [ow, oh / 2, 0.5]];
+    o.frozenInk = lines.map(r => [
+      [r.x - ox, r.y - oy],
+      [r.x + r.w - ox, r.y - oy],
+      [r.x + r.w - ox, r.y + r.h - oy],
+      [r.x - ox, r.y + r.h - oy],
+    ]);
+    o.opacity = 0.35;
+    o.pdfMarkup = {
+      subtype: 'Highlight',
+      contents,
+      quadPoints: lines.flatMap(r => [
+        [r.x - ox, r.y - oy, 0.5] as Point,
+        [r.x + r.w - ox, r.y - oy, 0.5] as Point,
+        [r.x - ox, r.y + r.h - oy, 0.5] as Point,
+        [r.x + r.w - ox, r.y + r.h - oy, 0.5] as Point,
+      ]),
+    };
+    return [o];
+  }
+
+  const yFrac = subtype === 'StrikeOut' ? 0.5 : 0.92;
+  const width = Math.max(1, maxLineH * 0.09);
+  const ox = minX - width;
+  const oy = minY - width;
+  const ow = Math.max(1, maxX - minX + width * 2);
+  const oh = Math.max(1, maxY - minY + width * 2);
+  const first = lines[0];
+  const linePts: Point[] = [[first.x, first.y + first.h * yFrac, 0.5], [first.x + first.w, first.y + first.h * yFrac, 0.5]];
+  const o = stroke(linePts, color, width, 'ballpoint');
+  o.x = ox;
+  o.y = oy;
+  o.w = ow;
+  o.h = oh;
+  o.bw = ow;
+  o.bh = oh;
+  o.points = linePts.map(p => [p[0] - ox, p[1] - oy, p[2]]);
+  o.opacity = 1;
+  o.pdfMarkup = {
+    subtype,
+    contents,
+    quadPoints: lines.flatMap(r => [
+      [r.x - ox, r.y - oy, 0.5] as Point,
+      [r.x + r.w - ox, r.y - oy, 0.5] as Point,
+      [r.x - ox, r.y + r.h - oy, 0.5] as Point,
+      [r.x + r.w - ox, r.y + r.h - oy, 0.5] as Point,
+    ]),
+  };
+  return [o];
 }
 
 export function formatMarkdownQuote(text: string, label: string, url?: string): string {

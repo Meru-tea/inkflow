@@ -1,5 +1,6 @@
 import { Rect, itemAABB, rectsIntersect } from './infinite';
-import { Item, Point } from './model';
+import { isItemLockedOnPage } from './layer-model';
+import { AnchorSide, Item, Page, Point } from './model';
 
 export type LassoMode = 'lasso' | 'rect';
 export type SelectionFilterKind =
@@ -11,6 +12,7 @@ export type SelectionFilterKind =
   | 'sticky'
   | 'image'
   | 'table'
+  | 'formula'
   | 'tape'
   | 'link';
 export type AlignAction =
@@ -194,8 +196,8 @@ export function computeMoveSnap(
   return { dx: finalDx, dy: finalDy, guides };
 }
 
-export function alignItems(items: Item[], action: AlignAction): void {
-  const unlocked = items.filter(o => !o.locked);
+export function alignItems(items: Item[], action: AlignAction, page?: Page): void {
+  const unlocked = items.filter(o => (page ? !isItemLockedOnPage(o, page) : !o.locked));
   if (action === 'distribute-h' || action === 'distribute-v') {
     if (unlocked.length < 3) return;
     const entries = unlocked.map((o, index) => ({ o, b: itemAABB(o, 0), index }));
@@ -271,13 +273,25 @@ function ensureShapePoints(o: Item): void {
   }
 }
 
-export function flipItems(items: Item[], axis: 'horizontal' | 'vertical'): void {
-  const unlocked = items.filter(o => !o.locked);
+function flipAnchorSide(anchor: AnchorSide, axis: 'horizontal' | 'vertical'): AnchorSide {
+  if (axis === 'horizontal') {
+    if (anchor === 'left') return 'right';
+    if (anchor === 'right') return 'left';
+  } else {
+    if (anchor === 'top') return 'bottom';
+    if (anchor === 'bottom') return 'top';
+  }
+  return anchor;
+}
+
+export function flipItems(items: Item[], axis: 'horizontal' | 'vertical', page?: Page): void {
+  const unlocked = items.filter(o => (page ? !isItemLockedOnPage(o, page) : !o.locked));
   const bounds = combinedBounds(unlocked);
   if (!bounds) return;
 
   const cx = bounds.x + bounds.w / 2;
   const cy = bounds.y + bounds.h / 2;
+  const flippedIds = new Set(unlocked.map(o => o.id));
 
   for (const o of unlocked) {
     if (axis === 'horizontal') {
@@ -296,6 +310,13 @@ export function flipItems(items: Item[], axis: 'horizontal' | 'vertical'): void 
         if (o.flipY) delete o.flipY;
         else o.flipY = true;
       }
+    }
+
+    if (o.startBinding && flippedIds.has(o.startBinding.itemId)) {
+      o.startBinding.anchor = flipAnchorSide(o.startBinding.anchor, axis);
+    }
+    if (o.endBinding && flippedIds.has(o.endBinding.itemId)) {
+      o.endBinding.anchor = flipAnchorSide(o.endBinding.anchor, axis);
     }
 
     ensureShapePoints(o);

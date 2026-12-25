@@ -8,7 +8,7 @@ const bundle = await build({
     contents: `
       import { SHORTCUTS, EDIT_ACTIONS, SELECTION_ACTIONS, shortcutAction, shortcutHint } from './src/shortcuts';
       import { pageAtOffset } from './src/page-navigation';
-      import { NOTEBOOK_EXT, isNotebookExtension, isPdfExtension, newBook, newPage, parseBook, item, clone, uid, isInfiniteBook, normalizeInfinitePaper, DEFAULT_INK } from './src/model';
+      import { NOTEBOOK_EXT, isNotebookExtension, isPdfExtension, newBook, newPage, parseBook, item, clone, uid, isInfiniteBook, normalizeInfinitePaper, DEFAULT_INK, contrastColor } from './src/model';
       import { selectionClipboard, pasteItems } from './src/selection-clipboard';
       import { historyWeight } from './src/history';
       import { A4_HEIGHT, A4_WIDTH, INFINITE_MAX_ZOOM, INFINITE_MIN_ZOOM, adaptiveGridStep, buildVirtualExportPage, clampInfiniteZoom, computeA4Tiles, contentBounds, drawInfiniteBackground, filterVisibleItems, fitCameraToBounds, itemAABB, pinchTransform, rectsIntersect, renderInfiniteExportCanvas, screenToWorld, visibleWorldRect, worldToScreen, zoomAtScreenPoint } from './src/infinite';
@@ -27,7 +27,7 @@ const bundle = await build({
       const ERASER_ICONS = { stroke: '', pixel: '' };
       const SELECT_ALL_ICON = '', LASER_ICON = '';
       const UI_ICONS = { check: '', close: '', tune: '', eyedropper: '', bold: '', italic: '', alignLeft: '', alignCenter: '', alignRight: '', lineHeight: '', pin: '', tape: '', dot: '', marquee: '' };
-      const ICONS = { rotate: '', lasso: '', guides: '', align: '', flip: '', filter: '', marquee: '', layers: '', sticker: '', zoomBox: '', margins: '', batch: '' };
+      const ICONS = { rotate: '', lasso: '', guides: '', align: '', flip: '', filter: '', marquee: '', layers: '', sticker: '', zoomBox: '', margins: '', batch: '', ruler: '', formula: '', mic: '', play: '', pause: '', review: '', moon: '', excerpt: '', markdown: '', outline: '', eye: '', eyeOff: '', ocr: '' };
       const actionIcon = () => 'settings';
       const FileView = class { async onLoadFile() {} async onUnloadFile() {} };
       const TextFileView = class extends FileView {};
@@ -44,11 +44,23 @@ const bundle = await build({
       const rememberAnchor = () => {}, dismissPopoverFor = () => false, toolAnchor = () => null, sizeControl = () => {};
       const form = async () => null;
       const activeLayerIdFor = p => p?.layers?.length ? (p.layers.some(l => l.id === p.activeLayerId) ? p.activeLayerId : p.layers[0].id) : undefined;
+      const itemLayerOpacity = (o, p) => 1;
       const isItemVisibleOnPage = (o, p, r = false) => (!o.resolved || r) && (!p?.layers?.length || ((p.layers.find(l => l.id === o.layerId) ?? p.layers[0]).visible !== false));
       const isItemLockedOnPage = (o, p) => Boolean(o.locked || p?.locked || (p?.layers?.length && (p.layers.find(l => l.id === o.layerId) ?? p.layers[0]).locked));
       const isActiveLayerWritable = p => p?.locked ? { ok: false, reason: '页面已锁定' } : { ok: true };
       const sortItemsByLayer = (items, p) => [...items];
       const openLayersPopover = () => {}, openElementsPopover = () => {}, loadPdfPageLinks = async () => {};
+      const openVisualCropOverlay = () => () => {}, openFormulaModal = async () => null, renderLatexToSvg = async () => ({ latex: '', svgBytes: new Uint8Array(), width: 100, height: 40, mime: 'image/svg+xml' });
+      const createDefaultRuler = () => ({ visible: false, cx: 400, cy: 300, angle: 0, length: 400, thickness: 52 });
+      const snapPointToRuler = pt => ({ snapped: false, point: pt, edge: 'top', along: 0, distance: 999 });
+      const VirtualRulerOverlay = class { render() {} setMeasure() {} destroy() {} };
+      const appendExcerptToNote = async () => {}, cropCanvasRegionToPng = async () => new Uint8Array(), formatExcerptMarkdown = () => '';
+      const buildAnnotationMarkdown = () => '', collectBookAnnotations = () => [], mergeSyncedSection = (a, _b, c) => a + c;
+      const AudioReplayBar = class { visible = false; show() {} hide() {} setRecording() {} refresh() {} seekTo() {} destroy() {} };
+      const findItemsAtAudioTime = () => ({ activeIds: new Set(), pastIds: new Set() }), formatAudioTime = () => '00:00', resolveVaultResourceUrl = () => null, startLocalAudioRecording = async () => ({ audioId: 'a', startTime: 0, elapsedMs: () => 0, stop: async () => ({ audioId: 'a', bytes: new Uint8Array(), mime: 'audio/webm', ext: 'webm', durationMs: 0 }), cancel() {} });
+      const ReviewModeSession = class { active = false; autoRehideMs = 0; enter() { return { tapesCovered: 0, layersHidden: 0 }; } exit() {} clearTimers() {} progress() { return { revealed: 0, total: 0, answerLayerCount: 0 }; } revealNextTape() { return null; } coverAllTapes() { return 0; } toggleAnswerLayers() { return false; } scheduleAutoRehide() {} };
+      const buildSpacedRepetitionCards = () => ({ markdown: '', cardCount: 0 });
+      const openPageOcrModal = async () => null;
       ${viewSource}
       export {
         newBook, newPage, parseBook, item, clone, uid, isInfiniteBook, normalizeInfinitePaper,

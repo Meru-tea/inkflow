@@ -4,8 +4,9 @@ import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
-const root=resolve('release'),plugin=resolve(root,'inkflow'),manifest=JSON.parse(await readFile(resolve(plugin,'manifest.json'),'utf8')),pkg=JSON.parse(await readFile('package.json','utf8'));
+const root=resolve('release'),plugin=resolve(root,'inkflow'),manifest=JSON.parse(await readFile(resolve(plugin,'manifest.json'),'utf8')),pkg=JSON.parse(await readFile('package.json','utf8')),versions=JSON.parse(await readFile('versions.json','utf8'));
 assert.equal(manifest.version,pkg.version);
+assert.equal(versions[manifest.version],manifest.minAppVersion,`versions.json entry for ${manifest.version} must match manifest.minAppVersion (${manifest.minAppVersion})`);
 const allowed=new Set(['main.js','manifest.json','styles.css','LICENSE','THIRD_PARTY_NOTICES.md','licenses','cmaps','standard_fonts','wasm']);
 for(const entry of await readdir(plugin)){assert.ok(allowed.has(entry),`Unexpected release file: ${entry}`);}
 for(const required of allowed){const info=await stat(resolve(plugin,required));assert.ok(info.isDirectory()?(await readdir(resolve(plugin,required))).length>0:info.size>0,`Empty release entry: ${required}`);}

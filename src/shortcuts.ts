@@ -7,11 +7,11 @@ export const SHORTCUTS = [
   ['left','向左移动选区',['ArrowLeft','Shift+ArrowLeft']],['right','向右移动选区',['ArrowRight','Shift+ArrowRight']],['up','向上移动选区',['ArrowUp','Shift+ArrowUp']],['down','向下移动选区',['ArrowDown','Shift+ArrowDown']],
   ['edit','编辑选区内容与样式',['Enter']],['transform','旋转、缩放与透明度',['Mod+Shift+T']],
   ['pen','钢笔工具',['P']],['eraser','橡皮擦工具',['E']],['lasso','套索工具',['L','V']],['hand','平移工具',['H']],
-  ['text','文本框工具',['T']],['shape','形状工具',['S']],['sticky','便签工具',['N']],['link','链接工具',['K']],['table','表格工具',['B']],['laser','激光笔工具',['I']],['tape','胶带工具',['M']],
+  ['text','文本框工具',['T']],['shape','形状工具',['S']],['sticky','便签工具',['N']],['link','链接工具',['K']],['table','表格工具',['B']],['formula','公式工具',['F']],['laser','激光笔工具',['I']],['tape','胶带工具',['M']],['ruler','虚拟直尺',['G']],['excerpt','区域摘录',[]],
   ['thinner','减小笔宽或橡皮擦半径',['[']],['thicker','增大笔宽或橡皮擦半径',[']']],
   ['previous-page','上一页',['PageUp']],['next-page','下一页',['PageDown']],['first-page','第一页',['Home']],['last-page','最后一页',['End']],
   ['zoom-in','放大',['Mod+=','Mod++']],['zoom-out','缩小',['Mod+-']],['zoom-reset','缩放至 100%',['Mod+0']],['fit','适合宽度',['Mod+Shift+0']],
-  ['search','搜索页面与内容',['Mod+F']],['sidebar','显示或隐藏页面列表',['F9']],['immersive','沉浸模式',['Mod+Shift+F']],['reading','阅读模式',['R']],
+  ['search','搜索页面与内容',['Mod+F']],['sidebar','显示或隐藏页面列表',['F9']],['immersive','沉浸模式',['Mod+Shift+F']],['reading','阅读模式',['R']],['review','主动回忆复习模式',[]],['reading-filter','切换护眼阅读滤镜',[]],['sync-annotations','同步批注到 Markdown',[]],
   ['new-page','插入页面',['Mod+Shift+N']],['export-pdf','导出 PDF',['Mod+Shift+E']],['page-link','复制当前页链接',[]],
 ] as const;
 export type ShortcutAction=typeof SHORTCUTS[number][0];

@@ -1,13 +1,13 @@
 import { getStroke } from 'perfect-freehand';
 import { Item, Notebook, resourceUrl } from './model';
-import { Renderer } from './render';
+import { Renderer, multiQuadLineSegments } from './render';
 import { erasureClipPath } from './erase';
 import { tableSize, wrapText } from './table';
 
 export const escapeXml=(s:string)=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const number=(value:number)=>Math.abs(value)<.000001?'0':value.toFixed(6).replace(/\.?0+$/,'');
 const ringPath=(rings:number[][][])=>rings.map(points=>points.map((p,i)=>`${i?'L':'M'}${number(p[0])},${number(p[1])}`).join(' ')+'Z').join(' ');
-export function itemSvg(o:Item,book:Notebook,renderer:Renderer,ctx:CanvasRenderingContext2D,id:string):string {
+export function itemSvg(o:Item,book:Notebook,renderer:Renderer,ctx:CanvasRenderingContext2D,id:string,opacityScale=1):string {
   const lineMarkup=o.kind==='stroke'&&!o.frozenInk&&['Underline','StrikeOut','Squiggly'].includes(o.pdfMarkup?.subtype??'');
   const w=o.bw,h=o.bh,color=escapeXml(o.color),width=o.width??(lineMarkup?1.5:2);
   const transform=`translate(${o.x+o.w/2} ${o.y+o.h/2}) rotate(${o.rotation}) translate(${-o.w/2} ${-o.h/2}) scale(${o.w/w} ${o.h/h})`;
@@ -25,18 +25,24 @@ export function itemSvg(o:Item,book:Notebook,renderer:Renderer,ctx:CanvasRenderi
   if(o.kind==='stroke'){
     const stroked=lineMarkup||dash!=='solid';
     let path:string;
-    if(!stroked)path=ringPath(o.frozenInk??[renderer.strokeOutline(o)]);
+    const multi=lineMarkup?multiQuadLineSegments(o):null;
+    if(multi)path=multi.map(([a,b])=>`M${number(a[0])},${number(a[1])} L${number(b[0])},${number(b[1])}`).join(' ');
+    else if(!stroked)path=ringPath(o.frozenInk??[renderer.strokeOutline(o)]);
     else path=(o.points??[]).map((p,i)=>`${i?'L':'M'}${number(p[0])},${number(p[1])}`).join(' ');
     content=`<path d="${path}" ${!stroked?`fill="${color}" fill-rule="evenodd"`:`fill="none" ${stroke}`}/>`;
     if(o.eraseMasks?.length||o.frozenInk&&dash!=='solid'){
       defs+=`<clipPath id="erase-${id}"><path d="${erasureClipPath(o)}" clip-rule="evenodd"/></clipPath>`;
       content=`<g clip-path="url(#erase-${id})">${content}</g>`;
     }
-  }else if(o.kind==='image'){
-    const resource=o.resource&&book.resources[o.resource];if(!resource)return '';
-    const c=o.crop??{x:0,y:0,w:1,h:1};
-    content=`<svg width="${w}" height="${h}" viewBox="${c.x} ${c.y} ${c.w} ${c.h}" preserveAspectRatio="none"><image width="1" height="1" preserveAspectRatio="none" href="${escapeXml(resourceUrl(resource))}"/></svg>`;
-    if(o.flipX||o.flipY)content=`<g transform="translate(${o.flipX?w:0} ${o.flipY?h:0}) scale(${o.flipX?-1:1} ${o.flipY?-1:1})">${content}</g>`;
+  }else if(o.kind==='image'||o.kind==='formula'){
+    const resource=o.resource&&book.resources[o.resource];
+    if(resource){
+      const c=o.crop??{x:0,y:0,w:1,h:1};
+      content=`<svg width="${w}" height="${h}" viewBox="${c.x} ${c.y} ${c.w} ${c.h}" preserveAspectRatio="none"><image width="1" height="1" preserveAspectRatio="none" href="${escapeXml(resourceUrl(resource))}"/></svg>`;
+      if(o.flipX||o.flipY)content=`<g transform="translate(${o.flipX?w:0} ${o.flipY?h:0}) scale(${o.flipX?-1:1} ${o.flipY?-1:1})">${content}</g>`;
+    }else if(o.kind==='formula'){
+      content=clipped(text(o.text??'',w/2,8,w-16,o.fontSize??20,'center'));
+    }else return '';
   }else if(o.kind==='shape'){
     let d='';const filled=o.fill&&!['line','arrow'].includes(o.shape??''),paint=`fill="${filled?color:'none'}"${filled?' fill-opacity="0.2"':''} ${stroke}`;
     if(o.shape==='rectangle'||o.shape==='rounded')content=`<rect width="${w}" height="${h}"${o.shape==='rounded'?` rx="${Math.min(20,w/4,h/4)}"`:''} ${paint}/>`;
@@ -79,5 +85,5 @@ export function itemSvg(o:Item,book:Notebook,renderer:Renderer,ctx:CanvasRenderi
     content+=clipped(text(o.text??'',x,8,w-16,size,align));
     if(o.kind==='link')content+=`<path d="M8,${size+10} L${w-8},${size+10}" fill="none" ${stroke}/>`;
   }
-  return `<g transform="${transform}" opacity="${o.opacity*(o.kind==='tape'&&o.revealed?0.16:1)}"${o.pdfMarkup?.subtype==='Highlight'?' style="mix-blend-mode:multiply"':''}>${defs?`<defs>${defs}</defs>`:''}${content}</g>`;
+  return `<g transform="${transform}" opacity="${Math.max(0,Math.min(1,o.opacity*opacityScale*(o.kind==='tape'&&o.revealed?0.16:1)))}"${o.pdfMarkup?.subtype==='Highlight'?' style="mix-blend-mode:multiply"':''}>${defs?`<defs>${defs}</defs>`:''}${content}</g>`;
 }

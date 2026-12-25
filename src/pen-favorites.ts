@@ -226,7 +226,7 @@ function openFavoritePopover(
 
       const metricsGroup = section(panel, '笔触参数');
       slider(metricsGroup, '笔宽', draftWidth, 0.5, 30, 0.5, n => { draftWidth = n; }, n => `${formatWidth(n)} px`);
-      if (fav.pen !== 'ballpoint' && fav.pen !== 'highlighter') {
+      if (fav.pen !== 'ballpoint' && fav.pen !== 'highlighter' && fav.pen !== 'pencil') {
         slider(metricsGroup, '压力灵敏度', draftSensitivity, 0, 100, 1, n => { draftSensitivity = n; profileTouched = true; });
         slider(metricsGroup, '笔尖扁平度', draftFlatness, 0, 100, 1, n => { draftFlatness = n; profileTouched = true; }, n => n === 0 ? '圆头' : `${Math.round(n)}%`);
       }

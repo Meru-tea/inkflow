@@ -1,6 +1,6 @@
 {
   "name": "obsidian-inkflow",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "MIT",
   "description": "A local handwriting notebook, infinite canvas, and direct PDF annotation plugin for Obsidian.",
   "author": "Meru-tea",
@@ -23,6 +23,7 @@
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "dev": "node build.mjs --watch",
+    "test": "node scripts/run-tests.mjs",
     "package": "npm run build && node scripts/package-release.mjs"
   },
   "dependencies": {

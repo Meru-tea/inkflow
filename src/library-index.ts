@@ -1,5 +1,12 @@
 import { Notebook, Paper, isInfiniteBook, parseBook } from './model';
 
+export interface LibraryPageSnippet {
+  pageId: string;
+  pageIndex: number;
+  title: string;
+  text: string;
+}
+
 export interface LibraryEntry {
   path: string;
   mtime: number;
@@ -16,6 +23,14 @@ export interface LibraryEntry {
   firstPageColor: string;
   firstPageSpacing: number;
   searchText: string;
+  pageSnippets?: LibraryPageSnippet[];
+}
+
+export interface LibraryPageMatch {
+  pageId: string;
+  pageIndex: number;
+  title: string;
+  snippet: string;
 }
 
 export interface LibraryFileRef {
@@ -41,18 +56,36 @@ export function buildLibraryEntry(path: string, mtime: number, size: number, boo
   for (const tag of book.tags ?? []) push(tag);
   for (const bm of book.bookmarks ?? []) push(bm.title);
 
-  for (const page of book.pages) {
-    push(page.title);
-    for (const tag of page.tags ?? []) push(tag);
-    push(page.pdfText);
-    push(page.ocr);
+  const pageSnippets: LibraryPageSnippet[] = [];
+  for (let pageIndex = 0; pageIndex < book.pages.length; pageIndex++) {
+    const page = book.pages[pageIndex];
+    const pageParts: string[] = [];
+    const pushPage = (value?: string) => {
+      if (!value) return;
+      parts.push(value);
+      pageParts.push(value);
+    };
+    pushPage(page.title);
+    for (const tag of page.tags ?? []) pushPage(tag);
+    pushPage(page.pdfText);
+    pushPage(page.ocr);
     for (const item of page.items ?? []) {
-      push(item.text);
+      pushPage(item.text);
+      if (item.pdfMarkup?.contents) pushPage(item.pdfMarkup.contents);
       if (item.cells) {
         for (const row of item.cells) {
-          for (const cell of row) push(cell);
+          for (const cell of row) pushPage(cell);
         }
       }
+    }
+    const joined = pageParts.join(' ').replace(/\s+/g, ' ').trim();
+    if (joined) {
+      pageSnippets.push({
+        pageId: page.id,
+        pageIndex,
+        title: page.title || `第 ${pageIndex + 1} 页`,
+        text: joined.slice(0, 600),
+      });
     }
   }
 
@@ -72,10 +105,34 @@ export function buildLibraryEntry(path: string, mtime: number, size: number, boo
     searchText: parts.join(' ').toLowerCase(),
   };
 
+  if (pageSnippets.length) entry.pageSnippets = pageSnippets;
   if (book.coverStyle !== undefined) entry.coverStyle = book.coverStyle;
   if (book.spineColor !== undefined) entry.spineColor = book.spineColor;
   if (book.hasCover !== undefined) entry.hasCover = book.hasCover;
   return entry;
+}
+
+export function findLibraryPageMatches(entry: LibraryEntry, query: string, limit = 5): LibraryPageMatch[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle || !entry.pageSnippets?.length) return [];
+  const matches: LibraryPageMatch[] = [];
+  for (const ps of entry.pageSnippets) {
+    const lower = ps.text.toLowerCase();
+    const idx = lower.indexOf(needle);
+    if (idx < 0) continue;
+    const start = Math.max(0, idx - 16);
+    const end = Math.min(ps.text.length, idx + needle.length + 28);
+    const prefix = start > 0 ? '…' : '';
+    const suffix = end < ps.text.length ? '…' : '';
+    matches.push({
+      pageId: ps.pageId,
+      pageIndex: ps.pageIndex,
+      title: ps.title,
+      snippet: `${prefix}${ps.text.slice(start, end).trim()}${suffix}`,
+    });
+    if (matches.length >= limit) break;
+  }
+  return matches;
 }
 
 function sanitizeEntry(raw: unknown): LibraryEntry | null {
@@ -115,6 +172,27 @@ function sanitizeEntry(raw: unknown): LibraryEntry | null {
     firstPageSpacing: r.firstPageSpacing,
     searchText: r.searchText,
   };
+  if (Array.isArray(r.pageSnippets)) {
+    const cleanSnippets: LibraryPageSnippet[] = [];
+    for (const s of r.pageSnippets) {
+      if (!s || typeof s !== 'object') continue;
+      const sr = s as Record<string, unknown>;
+      if (
+        typeof sr.pageId === 'string' &&
+        typeof sr.pageIndex === 'number' && Number.isFinite(sr.pageIndex) &&
+        typeof sr.title === 'string' &&
+        typeof sr.text === 'string'
+      ) {
+        cleanSnippets.push({
+          pageId: sr.pageId,
+          pageIndex: sr.pageIndex,
+          title: sr.title,
+          text: sr.text,
+        });
+      }
+    }
+    if (cleanSnippets.length) entry.pageSnippets = cleanSnippets;
+  }
   if (r.coverStyle !== undefined) entry.coverStyle = r.coverStyle;
   if (r.spineColor !== undefined) entry.spineColor = r.spineColor;
   if (r.hasCover !== undefined) entry.hasCover = r.hasCover;

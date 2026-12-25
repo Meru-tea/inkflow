@@ -1,4 +1,5 @@
-import { Item, Notebook, Page, clone, normalizeInfinitePaper } from './model';
+import { Item, Notebook, Page, clone, hexToRgb01, normalizeInfinitePaper } from './model';
+import { isItemVisibleOnPage, itemLayerOpacity, sortItemsByLayer } from './layer-model';
 import type { Renderer } from './render';
 
 export const INFINITE_MIN_ZOOM = 0.1;
@@ -112,10 +113,8 @@ export function adaptiveGridStep(baseSpacing: number, zoom: number, minScreenGap
 }
 
 export function isDarkPaperColor(hex: string): boolean {
-  const clean = (hex || '#ffffff').replace('#', '');
-  if (!/^[0-9a-f]{6}$/i.test(clean)) return false;
-  const n = parseInt(clean, 16);
-  const lum = ((n >> 16) & 255) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114;
+  const [r, g, b] = hexToRgb01(hex || '#ffffff');
+  const lum = r * 255 * 0.299 + g * 255 * 0.587 + b * 255 * 0.114;
   return lum < 128;
 }
 
@@ -282,10 +281,11 @@ export function drawInfiniteBackground(
   ctx.restore();
 }
 
-export function computeA4Tiles(items: Item[], tileW = A4_WIDTH, tileH = A4_HEIGHT): A4Tile[] {
-  if (!items.length) return [];
+export function computeA4Tiles(items: Item[], tileW = A4_WIDTH, tileH = A4_HEIGHT, page?: Page, showResolved = false): A4Tile[] {
+  const active = page ? items.filter(o => isItemVisibleOnPage(o, page, showResolved)) : items;
+  if (!active.length) return [];
   const seen = new Map<string, A4Tile>();
-  for (const o of items) {
+  for (const o of active) {
     const b = itemAABB(o, (o.width ?? 2) * 0.5);
     const colMin = Math.floor(b.x / tileW);
     const colMax = Math.max(colMin, Math.floor((b.x + Math.max(0.001, b.w) - 1e-6) / tileW));
@@ -301,8 +301,11 @@ export function computeA4Tiles(items: Item[], tileW = A4_WIDTH, tileH = A4_HEIGH
   return [...seen.values()].sort((a, b) => a.row - b.row || a.col - b.col);
 }
 
-export function buildVirtualExportPage(sourcePage: Page, region: Rect, title?: string): Page {
-  const visible = filterVisibleItems(sourcePage.items, region, true);
+export function buildVirtualExportPage(sourcePage: Page, region: Rect, title?: string, showResolved = false): Page {
+  const visible = sortItemsByLayer(
+    filterVisibleItems(sourcePage.items, region, showResolved).filter(o => isItemVisibleOnPage(o, sourcePage, showResolved)),
+    sourcePage,
+  );
   const shifted = clone(visible).map(o => {
     o.x -= region.x;
     o.y -= region.y;
@@ -327,6 +330,7 @@ export async function renderInfiniteExportCanvas(
   region: Rect,
   scale = 1.5,
   mode: 'all' | 'ink' | 'background' = 'all',
+  showResolved = false,
 ): Promise<HTMLCanvasElement> {
   const rw = Math.max(10, region.w), rh = Math.max(10, region.h);
   const actualScale = Math.min(scale, Math.sqrt(16_000_000 / (rw * rh)), 16384 / rw, 16384 / rh);
@@ -347,13 +351,16 @@ export async function renderInfiniteExportCanvas(
       );
     }
     if (mode !== 'background') {
-      const visible = filterVisibleItems(page.items, region, true);
+      const visible = sortItemsByLayer(
+        filterVisibleItems(page.items, region, showResolved).filter(o => isItemVisibleOnPage(o, page, showResolved)),
+        page,
+      );
       ctx.save();
       ctx.setTransform(actualScale, 0, 0, actualScale, 0, 0);
       ctx.translate(-region.x, -region.y);
       for (const o of visible) {
         const img = o.resource ? await renderer.image(o.resource, book).catch(() => undefined) : undefined;
-        renderer.draw(ctx, o, img);
+        renderer.draw(ctx, o, img, itemLayerOpacity(o, page));
       }
       ctx.restore();
     }
