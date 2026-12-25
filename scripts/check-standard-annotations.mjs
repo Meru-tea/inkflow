@@ -3,10 +3,13 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { build } from 'esbuild';
-import { createCanvas, Image, Path2D, DOMMatrix } from '@napi-rs/canvas';
+import { createCanvas, GlobalFonts, Image, Path2D, DOMMatrix } from '@napi-rs/canvas';
 import { PDFDocument, PDFDict, PDFName, PDFHexString, PDFString, PDFNumber, degrees } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
+for (const file of ['LiberationSans-Regular.ttf', 'LiberationSans-Bold.ttf', 'LiberationSans-Italic.ttf', 'LiberationSans-BoldItalic.ttf']) {
+  GlobalFonts.registerFromPath(resolve('node_modules/pdfjs-dist/standard_fonts', file), 'sans-serif');
+}
 await build({entryPoints:['scripts/next-version-api.ts'],bundle:true,platform:'node',format:'esm',packages:'external',outfile:'release/annotation-api.mjs',logLevel:'silent',plugins:[{name:'worker',setup(b){b.onResolve({filter:/pdf\.worker\.mjs$/},a=>({path:resolve('node_modules',a.path),namespace:'worker'}));b.onLoad({filter:/.*/,namespace:'worker'},async a=>({contents:await readFile(a.path,'utf8'),loader:'text'}));}}]});
 const canvas=(w=1,h=1)=>{const c=createCanvas(w,h);c.toBlob=callback=>callback(new Blob([c.toBuffer('image/png')]));return c;};
 Object.assign(globalThis,{Image,Path2D,DOMMatrix,document:{createElement:()=>canvas()}});
