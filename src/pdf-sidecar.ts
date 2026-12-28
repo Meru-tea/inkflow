@@ -75,6 +75,23 @@ export async function hasPdfSidecar(app: App, pdfPath: string, folder?: string):
   return false;
 }
 
+export async function statPdfSidecarMtime(app: App, pdfPath: string, folder?: string): Promise<number> {
+  const adapter = app.vault?.adapter;
+  if (!adapter) return 0;
+  for (const path of candidateSidecarPaths(pdfPath, folder)) {
+    if (await adapter.exists(path)) {
+      if (typeof adapter.stat === 'function') {
+        try {
+          const st = await adapter.stat(path);
+          if (st && Number.isFinite(st.mtime)) return st.mtime;
+        } catch { /* Fallback to presence marker. */ }
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
+
 export async function removePdfSidecar(app: App, pdfPath: string, folder?: string, keepPath?: string): Promise<void> {
   const keepNorm = keepPath ? normalizePath(keepPath) : undefined;
   for (const path of candidateSidecarPaths(pdfPath, folder)) {

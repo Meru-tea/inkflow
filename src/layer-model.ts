@@ -99,17 +99,42 @@ export function moveLayer(page: Page, layerId: string, delta: -1 | 1): boolean {
 }
 
 export function mergeLayerDown(page: Page, layerId: string): boolean {
+  if (page.locked) return false;
   const list = ensurePageLayers(page);
   const idx = list.findIndex(l => l.id === layerId);
   if (idx <= 0) return false;
   const lower = list[idx - 1];
   const upper = list[idx];
-  const upperOpacity = typeof upper.opacity === 'number' && Number.isFinite(upper.opacity) ? upper.opacity : 1;
+  if (upper.locked || lower.locked) return false;
+  const defaultId = list[0].id;
+  const upperOpacity = typeof upper.opacity === 'number' && Number.isFinite(upper.opacity) ? Math.max(0.05, Math.min(1, upper.opacity)) : 1;
+  const lowerOpacity = typeof lower.opacity === 'number' && Number.isFinite(lower.opacity) ? Math.max(0.05, Math.min(1, lower.opacity)) : 1;
+  const upperItems: Item[] = [];
+  const restItems: Item[] = [];
   for (const o of page.items) {
-    if ((o.layerId ?? list[0].id) === upper.id) {
+    const lid = o.layerId && list.some(l => l.id === o.layerId) ? o.layerId : defaultId;
+    if (lid === upper.id) {
       o.layerId = lower.id;
-      if (upperOpacity < 1) o.opacity = Math.max(0, Math.min(1, o.opacity * upperOpacity));
+      if (Math.abs(upperOpacity - lowerOpacity) > 1e-6) {
+        o.opacity = Math.max(0, Math.min(1, (o.opacity * upperOpacity) / lowerOpacity));
+      }
+      upperItems.push(o);
+    } else {
+      restItems.push(o);
     }
+  }
+  if (upperItems.length) {
+    let insertAt = -1;
+    for (let i = restItems.length - 1; i >= 0; i--) {
+      const lid = restItems[i].layerId && list.some(l => l.id === restItems[i].layerId) ? restItems[i].layerId : defaultId;
+      if (lid === lower.id) {
+        insertAt = i + 1;
+        break;
+      }
+    }
+    if (insertAt >= 0) restItems.splice(insertAt, 0, ...upperItems);
+    else restItems.push(...upperItems);
+    page.items = restItems;
   }
   list.splice(idx, 1);
   if (page.activeLayerId === upper.id) page.activeLayerId = lower.id;

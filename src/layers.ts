@@ -38,7 +38,8 @@ export {
 export interface LayersPopoverOptions {
   page: Page;
   selection?: ReadonlySet<string>;
-  mutate: (fn: () => void) => void;
+  mutate: (fn: () => void, options?: { preview?: boolean; toolbar?: boolean }) => void;
+  commitPreview?: () => void;
   onRefresh: () => void;
 }
 
@@ -51,10 +52,11 @@ export function openLayersPopover(anchor: HTMLElement, opts: LayersPopoverOption
       panel.empty();
       panelHeader(panel, '图层与遮罩', close);
       const layers = getPageLayers(opts.page);
+      const pageLocked = Boolean(opts.page.locked);
       const activeId = opts.page.activeLayerId ?? layers[0].id;
       const selCount = opts.selection?.size ?? 0;
 
-      const listGroup = section(panel, '页面图层（上方覆盖下方）');
+      const listGroup = section(panel, pageLocked ? '页面图层（当前页面已锁定）' : '页面图层（上方覆盖下方）');
       for (let idx = layers.length - 1; idx >= 0; idx--) {
         const layer = layers[idx];
         const isActive = layer.id === activeId;
@@ -72,7 +74,7 @@ export function openLayersPopover(anchor: HTMLElement, opts: LayersPopoverOption
           opts.mutate(() => {
             ensurePageLayers(opts.page);
             opts.page.activeLayerId = layer.id;
-          });
+          }, { toolbar: true });
           draw();
         };
 
@@ -83,10 +85,11 @@ export function openLayersPopover(anchor: HTMLElement, opts: LayersPopoverOption
             text: '↑',
             attr: { title: '上移图层', 'aria-label': '上移图层' },
           });
-          upBtn.disabled = idx >= layers.length - 1;
+          upBtn.disabled = pageLocked || idx >= layers.length - 1;
           upBtn.onclick = e => {
             e.stopPropagation();
-            opts.mutate(() => { moveLayer(opts.page, layer.id, 1); });
+            if (pageLocked) return;
+            opts.mutate(() => { moveLayer(opts.page, layer.id, 1); }, { toolbar: false });
             draw();
           };
           const downBtn = controls.createEl('button', {
@@ -94,10 +97,11 @@ export function openLayersPopover(anchor: HTMLElement, opts: LayersPopoverOption
             text: '↓',
             attr: { title: '下移图层', 'aria-label': '下移图层' },
           });
-          downBtn.disabled = idx <= 0;
+          downBtn.disabled = pageLocked || idx <= 0;
           downBtn.onclick = e => {
             e.stopPropagation();
-            opts.mutate(() => { moveLayer(opts.page, layer.id, -1); });
+            if (pageLocked) return;
+            opts.mutate(() => { moveLayer(opts.page, layer.id, -1); }, { toolbar: false });
             draw();
           };
         }
@@ -113,7 +117,7 @@ export function openLayersPopover(anchor: HTMLElement, opts: LayersPopoverOption
             const list = ensurePageLayers(opts.page);
             const target = list.find(l => l.id === layer.id);
             if (target) target.visible = !target.visible;
-          });
+          }, { toolbar: true });
           draw();
         };
 
@@ -122,13 +126,15 @@ export function openLayersPopover(anchor: HTMLElement, opts: LayersPopoverOption
           attr: { title: layer.locked ? '解锁图层' : '锁定图层', 'aria-label': layer.locked ? '解锁图层' : '锁定图层' },
         });
         icon(lockBtn, layer.locked ? 'lock' : 'unlock', 14);
+        lockBtn.disabled = pageLocked;
         lockBtn.onclick = e => {
           e.stopPropagation();
+          if (pageLocked) return;
           opts.mutate(() => {
             const list = ensurePageLayers(opts.page);
             const target = list.find(l => l.id === layer.id);
             if (target) target.locked = !target.locked;
-          });
+          }, { toolbar: true });
           draw();
         };
 
@@ -139,6 +145,7 @@ export function openLayersPopover(anchor: HTMLElement, opts: LayersPopoverOption
         icon(cfgBtn, 'settings', 14);
         cfgBtn.onclick = e => {
           e.stopPropagation();
+          opts.commitPreview?.();
           expandedId = expandedId === layer.id ? undefined : layer.id;
           draw();
         };
@@ -147,9 +154,11 @@ export function openLayersPopover(anchor: HTMLElement, opts: LayersPopoverOption
           const detail = itemWrap.createDiv('pb-layer-detail');
           const renameRow = detail.createDiv('pb-layer-rename');
           const input = renameRow.createEl('input', { attr: { type: 'text', value: layer.name, placeholder: '图层名称' } });
+          input.disabled = pageLocked;
           const saveName = () => {
+            if (pageLocked) return;
             if (input.value.trim() && input.value.trim() !== layer.name) {
-              opts.mutate(() => { renameLayer(opts.page, layer.id, input.value); });
+              opts.mutate(() => { renameLayer(opts.page, layer.id, input.value); }, { toolbar: false });
               draw();
             }
           };
@@ -157,41 +166,48 @@ export function openLayersPopover(anchor: HTMLElement, opts: LayersPopoverOption
             if (e.key === 'Enter') { e.preventDefault(); saveName(); }
           });
           const saveBtn = renameRow.createEl('button', { cls: 'pb-batch-mini', text: '改名' });
+          saveBtn.disabled = pageLocked;
           saveBtn.onclick = saveName;
 
-          slider(detail, '图层透明度', opacity, 10, 100, 5, v => {
-            opts.mutate(() => { setLayerOpacity(opts.page, layer.id, v / 100); });
-          }, v => `${Math.round(v)}%`);
+          const opInput = slider(detail, '图层透明度', opacity, 10, 100, 5, v => {
+            if (pageLocked) return;
+            opts.mutate(() => { setLayerOpacity(opts.page, layer.id, v / 100); }, { preview: true, toolbar: false });
+          }, v => `${Math.round(v)}%`, () => {
+            opts.commitPreview?.();
+          });
+          opInput.disabled = pageLocked;
 
           const miniActions = detail.createDiv('pb-layer-actions');
-          if (selCount > 0 && !layer.locked) {
+          if (!pageLocked && selCount > 0 && !layer.locked) {
             const moveSel = miniActions.createEl('button', { cls: 'pb-batch-action', text: `移入选区(${selCount})` });
             moveSel.onclick = () => {
-              opts.mutate(() => { moveItemsToLayer(opts.page, opts.selection!, layer.id); });
+              opts.mutate(() => { moveItemsToLayer(opts.page, opts.selection!, layer.id); }, { toolbar: false });
               draw();
             };
           }
-          if (idx > 0) {
+          if (!pageLocked && idx > 0 && !layer.locked && !layers[idx - 1].locked) {
             const mergeBtn = miniActions.createEl('button', { cls: 'pb-batch-action', text: '向下合并' });
             mergeBtn.onclick = () => {
-              opts.mutate(() => { mergeLayerDown(opts.page, layer.id); });
+              opts.mutate(() => { mergeLayerDown(opts.page, layer.id); }, { toolbar: true });
               expandedId = undefined;
               draw();
             };
           }
-          if (count > 0 && !layer.locked) {
+          if (!pageLocked && count > 0 && !layer.locked) {
             const clearBtn = miniActions.createEl('button', { cls: 'pb-batch-action is-danger', text: '清空此层' });
             clearBtn.onclick = () => {
-              opts.mutate(() => { clearLayer(opts.page, layer.id); });
+              opts.mutate(() => { clearLayer(opts.page, layer.id); }, { toolbar: false });
               draw();
             };
           }
-          if (layers.length > 1) {
+          if (!pageLocked && layers.length > 1 && !layer.locked) {
             const delBtn = miniActions.createEl('button', { cls: 'pb-batch-action is-danger', text: '删除图层' });
             delBtn.onclick = () => {
               opts.mutate(() => {
                 const list = ensurePageLayers(opts.page);
                 if (list.length <= 1) return;
+                const target = list.find(l => l.id === layer.id);
+                if (!target || target.locked) return;
                 const remaining = list.filter(l => l.id !== layer.id);
                 const fallbackId = remaining[0].id;
                 for (const o of opts.page.items) {
@@ -199,7 +215,7 @@ export function openLayersPopover(anchor: HTMLElement, opts: LayersPopoverOption
                 }
                 opts.page.layers = remaining;
                 if (opts.page.activeLayerId === layer.id) opts.page.activeLayerId = fallbackId;
-              });
+              }, { toolbar: true });
               expandedId = undefined;
               draw();
             };
@@ -207,20 +223,22 @@ export function openLayersPopover(anchor: HTMLElement, opts: LayersPopoverOption
         }
       }
 
-      const addGroup = section(panel, '快速添加图层');
-      const addPreset = (name: string) => {
-        if (getPageLayers(opts.page).length >= 5) return;
-        opts.mutate(() => {
-          const list = ensurePageLayers(opts.page);
-          const next: Layer = { id: uid(), name, visible: true, locked: false, opacity: 1 };
-          list.push(next);
-          opts.page.activeLayerId = next.id;
-        });
-        draw();
-      };
-      row(addGroup, '添加「草稿 / 参考层」', () => addPreset('草稿 / 参考层'));
-      row(addGroup, '添加「答案 / 遮罩层」', () => addPreset('答案 / 遮罩层'));
-      row(addGroup, '新建空白图层', () => addPreset(`图层 ${getPageLayers(opts.page).length + 1}`));
+      if (!pageLocked) {
+        const addGroup = section(panel, '快速添加图层');
+        const addPreset = (name: string) => {
+          if (getPageLayers(opts.page).length >= 5) return;
+          opts.mutate(() => {
+            const list = ensurePageLayers(opts.page);
+            const next: Layer = { id: uid(), name, visible: true, locked: false, opacity: 1 };
+            list.push(next);
+            opts.page.activeLayerId = next.id;
+          }, { toolbar: true });
+          draw();
+        };
+        row(addGroup, '添加「草稿 / 参考层」', () => addPreset('草稿 / 参考层'));
+        row(addGroup, '添加「答案 / 遮罩层」', () => addPreset('答案 / 遮罩层'));
+        row(addGroup, '新建空白图层', () => addPreset(`图层 ${getPageLayers(opts.page).length + 1}`));
+      }
 
       const tapes = opts.page.items.filter(o => o.kind === 'tape' && !isItemLockedOnPage(o, opts.page));
       if (tapes.length) {

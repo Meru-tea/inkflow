@@ -1,5 +1,5 @@
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFObjectCopier, PDFPage, PDFRef, PDFStream, PDFString } from 'pdf-lib';
-import { Item, Notebook, Page, nativeTextStyle } from './model';
+import { Item, Notebook, Page, hexToRgb01, nativeTextStyle } from './model';
 import { Renderer } from './render';
 import { unitToPdf } from './pdf-annotations';
 
@@ -38,32 +38,34 @@ export class NativeAnnotations {
       this.originals.set(`${key}:${id}`,{dict:copier.copy(dict),popup,reply:reply instanceof PDFRef?`${key}:${reply.objectNumber}R${reply.generationNumber||''}`:undefined});
     }
   }
-  async add(target:PDFPage,page:Page,o:Item,renderer:Renderer){
+  async add(target:PDFPage,page:Page,o:Item,renderer:Renderer,opacityScale=1){
     const meta=o.pdfNative!,saved=this.originals.get(`${meta.resource}:${meta.id}`);if(!saved)throw new Error(`找不到原始 PDF 批注：${meta.subtype}`);
     const editedText=meta.baselineStyle!==undefined&&meta.baselineStyle!==nativeTextStyle(o),dict=saved.dict.clone(this.out.context),local=(x:number,y:number)=>{
       const a=o.rotation*Math.PI/180,dx=x*o.w/o.bw-o.w/2,dy=y*o.h/o.bh-o.h/2;
       return unitToPdf((o.x+o.w/2+dx*Math.cos(a)-dy*Math.sin(a))/page.width,(o.y+o.h/2+dx*Math.sin(a)+dy*Math.cos(a))/page.height,target.getCropBox(),target.getRotation().angle);
     },map=(x:number,y:number)=>{const p=point(meta.matrix,x,y);return local(p[0],p[1]);},origin=map(0,0),x=map(1,0),y=map(0,1),matrix=[x[0]-origin[0],x[1]-origin[1],y[0]-origin[0],y[1]-origin[1],...origin],old=values(dict,'Rect',[0,0,1,1]),rect=bounds(corners(editedText?[0,0,o.bw,o.bh]:old).map(p=>editedText?local(p[0],p[1]):map(p[0],p[1])));
+    const effectiveOpacity=Math.max(0,Math.min(1,o.opacity*opacityScale));
+    const rgb=hexToRgb01(o.color);
     dict.set(name('Rect'),this.out.context.obj(rect));dict.set(name('P'),target.ref);dict.set(name('NM'),PDFHexString.fromText(o.id));dict.set(name('Contents'),PDFHexString.fromText(o.text??''));
     if(meta.author!==undefined&&meta.subtype!=='Widget')dict.set(name('T'),PDFHexString.fromText(meta.author));if(meta.subject!==undefined)dict.set(name('Subj'),PDFHexString.fromText(meta.subject));
     for(const key of['L','Vertices','QuadPoints','CL']){const a=dict.lookupMaybe(name(key),PDFArray);if(a){const pts=values(dict,key,[]),mapped:number[]=[];for(let i=0;i+1<pts.length;i+=2)mapped.push(...map(pts[i],pts[i+1]));dict.set(name(key),this.out.context.obj(mapped));}}
     const lists=dict.lookupMaybe(name('InkList'),PDFArray);if(lists)dict.set(name('InkList'),this.out.context.obj(lists.asArray().map(value=>{const list=this.out.context.lookup(value,PDFArray).asArray().map(n=>this.out.context.lookup(n,PDFNumber).asNumber()),mapped:number[]=[];for(let i=0;i+1<list.length;i+=2)mapped.push(...map(list[i],list[i+1]));return mapped;})));
-    if(editedText){dict.delete(name('AP'));dict.delete(name('RC'));dict.delete(name('DS'));const rgb=/^#[0-9a-f]{6}$/i.test(o.color)?[1,3,5].map(i=>parseInt(o.color.slice(i,i+2),16)/255):[0,0,0];dict.set(name('DA'),PDFString.of(`/Helv ${o.fontSize??16} Tf ${rgb.join(' ')} rg`));}
+    if(editedText){dict.delete(name('AP'));dict.delete(name('RC'));dict.delete(name('DS'));dict.set(name('DA'),PDFString.of(`/Helv ${o.fontSize??16} Tf ${rgb.join(' ')} rg`));}
     // PDF.js derives FreeText's editor properties from the appearance stream.
-    const font=meta.subtype==='FreeText'?{Helv:{Type:'Font',Subtype:'Type1',BaseFont:'Helvetica'}}:undefined,color=/^#[0-9a-f]{6}$/i.test(o.color)?[1,3,5].map(i=>parseInt(o.color.slice(i,i+2),16)/255):[0,0,0],textHint=font?`BT /Helv ${o.fontSize??16} Tf ${color.join(' ')} rg 3 Tr () Tj ET\n`:'';
+    const font=meta.subtype==='FreeText'?{Helv:{Type:'Font',Subtype:'Type1',BaseFont:'Helvetica'}}:undefined,textHint=font?`BT /Helv ${o.fontSize??16} Tf ${rgb.join(' ')} rg 3 Tr () Tj ET\n`:'';
     const appearance=dict.lookupMaybe(name('AP'),PDFDict);
     if(appearance){
       const ap=appearance.clone(this.out.context);
       const wrap=(stream:PDFStream)=>{
         const box=values(stream.dict,'BBox',old),formMatrix=values(stream.dict,'Matrix',[1,0,0,1,0,0]),bb=bounds(corners(box).map(p=>point(formMatrix,p[0],p[1]))),sx=(old[2]-old[0])/(bb[2]-bb[0]||1),sy=(old[3]-old[1])/(bb[3]-bb[1]||1),placement=[sx,0,0,sy,old[0]-bb[0]*sx,old[1]-bb[1]*sy],m=multiply(matrix,placement);
-        return this.out.context.register(this.out.context.flateStream(`${textHint}q /Layer gs ${m.map(number).join(' ')} cm /Original Do Q`,{Type:'XObject',Subtype:'Form',BBox:rect,Resources:{...(font?{Font:font}:{}),XObject:{Original:this.out.context.register(stream)},ExtGState:{Layer:{Type:'ExtGState',ca:o.opacity,CA:o.opacity}}}}));
+        return this.out.context.register(this.out.context.flateStream(`${textHint}q /Layer gs ${m.map(number).join(' ')} cm /Original Do Q`,{Type:'XObject',Subtype:'Form',BBox:rect,Resources:{...(font?{Font:font}:{}),XObject:{Original:this.out.context.register(stream)},ExtGState:{Layer:{Type:'ExtGState',ca:effectiveOpacity,CA:effectiveOpacity}}}}));
       };
       for(const key of['N','R','D']){const value=ap.get(name(key)),object=value&&this.out.context.lookup(value);if(object instanceof PDFStream)ap.set(name(key),wrap(object));else if(object instanceof PDFDict){const states=object.clone(this.out.context);for(const [state,ref]of object.entries()){const stream=this.out.context.lookup(ref);if(stream instanceof PDFStream)states.set(state,wrap(stream));}ap.set(name(key),states);}}
       dict.set(name('AP'),ap);
     }else if(o.resource){
       const canvas=document.createElement('canvas'),scale=Math.min(2,Math.sqrt(1_000_000/(o.bw*o.bh)));canvas.width=Math.max(1,Math.ceil(o.bw*scale));canvas.height=Math.max(1,Math.ceil(o.bh*scale));
       try{const ctx=canvas.getContext('2d')!;ctx.scale(scale,scale);if(editedText)renderer.draw(ctx,{...o,x:0,y:0,w:o.bw,h:o.bh,rotation:0,opacity:1});else ctx.drawImage(await renderer.image(o.resource,this.book),0,0,o.bw,o.bh);const blob=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('无法导出批注外观')),'image/png')),image=await this.out.embedPng(await blob.arrayBuffer());
-        const local=(lx:number,ly:number)=>{const a=o.rotation*Math.PI/180,dx=lx*o.w/o.bw-o.w/2,dy=ly*o.h/o.bh-o.h/2;return unitToPdf((o.x+o.w/2+dx*Math.cos(a)-dy*Math.sin(a))/page.width,(o.y+o.h/2+dx*Math.sin(a)+dy*Math.cos(a))/page.height,target.getCropBox(),target.getRotation().angle);},p=local(0,o.bh),q=local(o.bw,o.bh),r=local(0,0),m=[q[0]-p[0],q[1]-p[1],r[0]-p[0],r[1]-p[1],...p],ref=this.out.context.register(this.out.context.flateStream(`${textHint}q /Layer gs ${m.map(number).join(' ')} cm /Image Do Q`,{Type:'XObject',Subtype:'Form',BBox:rect,Resources:{...(font?{Font:font}:{}),XObject:{Image:image.ref},ExtGState:{Layer:{Type:'ExtGState',ca:o.opacity,CA:o.opacity}}}}));dict.set(name('AP'),this.out.context.obj({N:ref}));
+        const local=(lx:number,ly:number)=>{const a=o.rotation*Math.PI/180,dx=lx*o.w/o.bw-o.w/2,dy=ly*o.h/o.bh-o.h/2;return unitToPdf((o.x+o.w/2+dx*Math.cos(a)-dy*Math.sin(a))/page.width,(o.y+o.h/2+dx*Math.sin(a)+dy*Math.cos(a))/page.height,target.getCropBox(),target.getRotation().angle);},p=local(0,o.bh),q=local(o.bw,o.bh),r=local(0,0),m=[q[0]-p[0],q[1]-p[1],r[0]-p[0],r[1]-p[1],...p],ref=this.out.context.register(this.out.context.flateStream(`${textHint}q /Layer gs ${m.map(number).join(' ')} cm /Image Do Q`,{Type:'XObject',Subtype:'Form',BBox:rect,Resources:{...(font?{Font:font}:{}),XObject:{Image:image.ref},ExtGState:{Layer:{Type:'ExtGState',ca:effectiveOpacity,CA:effectiveOpacity}}}}));dict.set(name('AP'),this.out.context.obj({N:ref}));
       }finally{canvas.width=canvas.height=1;}
     }
     const ref=this.out.context.register(dict);target.node.addAnnot(ref);this.exported.set(`${target.ref}:${meta.resource}:${meta.id}`,ref);

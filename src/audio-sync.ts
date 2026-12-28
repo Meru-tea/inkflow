@@ -2,6 +2,7 @@ import { App, Notice, TFile, normalizePath } from 'obsidian';
 import { AudioNote, Item, uid } from './model';
 
 export function formatAudioTime(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '00:00';
   const clamped = Math.max(0, Math.floor(ms / 1000));
   const hrs = Math.floor(clamped / 3600);
   const min = Math.floor((clamped % 3600) / 60);
@@ -56,8 +57,19 @@ export async function startLocalAudioRecording(): Promise<AudioRecordingSession>
     throw new Error('当前环境不支持本地麦克风录音。');
   }
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const stopTracks = () => {
+    for (const track of stream.getTracks()) {
+      try { track.stop(); } catch {}
+    }
+  };
   const { mime, ext } = preferredAudioMime();
-  const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  let recorder: MediaRecorder;
+  try {
+    recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  } catch (err) {
+    stopTracks();
+    throw err;
+  }
   const chunks: Blob[] = [];
   const audioId = uid();
   const startedAt = Date.now();
@@ -67,13 +79,12 @@ export async function startLocalAudioRecording(): Promise<AudioRecordingSession>
     if (ev.data && ev.data.size > 0) chunks.push(ev.data);
   };
 
-  const stopTracks = () => {
-    for (const track of stream.getTracks()) {
-      try { track.stop(); } catch {}
-    }
-  };
-
-  recorder.start(500);
+  try {
+    recorder.start(500);
+  } catch (err) {
+    stopTracks();
+    throw err;
+  }
 
   return {
     audioId,
@@ -143,6 +154,7 @@ export class AudioReplayBar {
   private recording = false;
   private recordTimer?: number;
   private recordElapsed?: () => number;
+  private pendingSeekHandler?: () => void;
 
   constructor(host: HTMLElement, private callbacks: AudioReplayBarCallbacks) {
     this.el = host.createDiv({ cls: 'pb-audio-bar is-hidden' });
@@ -193,10 +205,25 @@ export class AudioReplayBar {
     this.audioEl.addEventListener('pause', onAudioChange);
     this.audioEl.addEventListener('ended', onAudioChange);
     this.audioEl.addEventListener('loadedmetadata', () => {
-      const durMs = Math.max(1000, Math.round((this.audioEl.duration || 0) * 1000));
-      this.seekEl.max = String(durMs);
+      const durMs = this.resolveDurationMs();
+      this.seekEl.max = String(Math.max(1000, durMs));
       this.emitProgress();
     });
+  }
+
+  private resolveDurationMs(): number {
+    const note = this.callbacks.getAudioNotes().find(n => n.id === this.currentAudioId);
+    const noteDur = note && Number.isFinite(note.durationMs) && note.durationMs > 0 ? note.durationMs : 0;
+    const rawDur = this.audioEl.duration;
+    const mediaDur = Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur * 1000) : 0;
+    return Math.max(noteDur, mediaDur);
+  }
+
+  private clearPendingSeek(): void {
+    if (this.pendingSeekHandler) {
+      this.audioEl.removeEventListener('loadedmetadata', this.pendingSeekHandler);
+      this.pendingSeekHandler = undefined;
+    }
   }
 
   get visible(): boolean {
@@ -239,7 +266,7 @@ export class AudioReplayBar {
     this.selectEl.empty();
     if (!notes.length) {
       this.selectEl.createEl('option', { value: '', text: '暂无录音（点击左侧录音）' });
-      this.currentAudioId = null;
+      this.loadAudio(null, false);
       this.playBtn.disabled = true;
       this.seekEl.disabled = true;
       if (!this.recording) this.timeEl.textContent = '00:00 / 00:00';
@@ -266,22 +293,29 @@ export class AudioReplayBar {
     this.show();
     if (this.currentAudioId !== audioId) this.loadAudio(audioId, false);
     this.selectEl.value = audioId;
-    const targetSec = Math.max(0, startMs / 1000);
+    this.clearPendingSeek();
+    const targetSec = Number.isFinite(startMs) ? Math.max(0, startMs / 1000) : 0;
     const applySeek = () => {
+      this.clearPendingSeek();
       try { this.audioEl.currentTime = targetSec; } catch {}
       this.emitProgress();
       if (autoPlay) void this.audioEl.play().catch(() => {});
     };
     if (this.audioEl.readyState >= 1) applySeek();
-    else this.audioEl.addEventListener('loadedmetadata', applySeek, { once: true });
+    else {
+      this.pendingSeekHandler = applySeek;
+      this.audioEl.addEventListener('loadedmetadata', applySeek, { once: true });
+    }
     return true;
   }
 
   private loadAudio(audioId: string | null, autoPlay: boolean): void {
+    this.clearPendingSeek();
     this.audioEl.pause();
     this.currentAudioId = audioId;
     if (!audioId) {
       this.audioEl.removeAttribute('src');
+      try { this.audioEl.load(); } catch {}
       this.callbacks.onTimeUpdate(null, 0, false);
       return;
     }
@@ -301,19 +335,22 @@ export class AudioReplayBar {
 
   private emitProgress(): void {
     if (this.recording) return;
-    const curMs = Math.round((this.audioEl.currentTime || 0) * 1000);
-    const note = this.callbacks.getAudioNotes().find(n => n.id === this.currentAudioId);
-    const durMs = Math.max(note?.durationMs ?? 0, Math.round((this.audioEl.duration || 0) * 1000));
-    this.seekEl.max = String(Math.max(1000, durMs));
-    this.seekEl.value = String(Math.min(durMs, curMs));
+    const rawCur = this.audioEl.currentTime;
+    const curMs = Number.isFinite(rawCur) && rawCur > 0 ? Math.round(rawCur * 1000) : 0;
+    const durMs = this.resolveDurationMs();
+    const sliderMax = Math.max(1000, durMs);
+    this.seekEl.max = String(sliderMax);
+    this.seekEl.value = String(Math.min(sliderMax, curMs));
     this.timeEl.textContent = `${formatAudioTime(curMs)} / ${formatAudioTime(durMs)}`;
     this.callbacks.onTimeUpdate(this.currentAudioId, curMs, !this.audioEl.paused);
   }
 
   destroy(): void {
+    this.clearPendingSeek();
     if (this.recordTimer) window.clearInterval(this.recordTimer);
     this.audioEl.pause();
     this.audioEl.removeAttribute('src');
+    try { this.audioEl.load(); } catch {}
     this.el.remove();
   }
 }

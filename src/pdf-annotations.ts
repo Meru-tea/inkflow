@@ -33,7 +33,21 @@ const world=(o:Item,x:number,y:number):[number,number]=>{const a=o.rotation*Math
 const rgb=(color:string)=>hexToRgb01(color);
 const number=(value:number)=>Math.abs(value)<.000001?'0':value.toFixed(6).replace(/\.?0+$/,'');
 const path=(points:number[][],close=false)=>points.map((p,i)=>`${number(p[0])} ${number(p[1])} ${i?'l':'m'}`).join('\n')+(close?'\nh':'');
-const clipCommands=(d:string)=>d.replace(/[ML]\s*(-?[\d.]+(?:e[+-]?\d+)?)[, ]+(-?[\d.]+(?:e[+-]?\d+)?)/gi,(command,x,y)=>`${number(Number(x))} ${number(Number(y))} ${command[0].toUpperCase()==='M'?'m':'l'}\n`).replace(/Z/gi,'h\n');
+const clipCommands=(d:string)=>{
+  let out='',cx=0,cy=0;
+  const re=/([MLHVZ])\s*(?:(-?[\d.]+(?:e[+-]?\d+)?)(?:[, ]+(-?[\d.]+(?:e[+-]?\d+)?))?)?/gi;
+  let m:RegExpExecArray|null;
+  while((m=re.exec(d))!==null){
+    const cmd=m[1].toUpperCase();
+    if(cmd==='Z'){out+='h\n';continue;}
+    const a=Number(m[2]),b=m[3]!==undefined?Number(m[3]):NaN;
+    if(cmd==='M'&&Number.isFinite(a)&&Number.isFinite(b)){cx=a;cy=b;out+=`${number(cx)} ${number(cy)} m\n`;}
+    else if(cmd==='L'&&Number.isFinite(a)&&Number.isFinite(b)){cx=a;cy=b;out+=`${number(cx)} ${number(cy)} l\n`;}
+    else if(cmd==='H'&&Number.isFinite(a)){cx=a;out+=`${number(cx)} ${number(cy)} l\n`;}
+    else if(cmd==='V'&&Number.isFinite(a)){cy=a;out+=`${number(cx)} ${number(cy)} l\n`;}
+  }
+  return out;
+};
 export function vectorAppearance(o:Item,renderer:Renderer):string|undefined{
   const lineMarkup=o.kind==='stroke'&&!o.frozenInk&&['Underline','StrikeOut','Squiggly'].includes(o.pdfMarkup?.subtype??'');
   const w=o.bw,h=o.bh,width=o.width??(lineMarkup?1.5:2),color=rgb(o.color).join(' '),style=o.strokeStyle??o.ink?.style??'solid';

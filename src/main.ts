@@ -2,7 +2,7 @@ import { Plugin, PluginSettingTab, Setting, Notice, TFile, normalizePath, Menu, 
 import { NOTEBOOK_EXT, NOTEBOOK_EXTENSIONS, isNotebookExtension, isPdfExtension, isNotebookPath, newBook, newPage, Notebook, Paper, Pen, InkProfile, clone, parseBook, normalizeInfinitePaper } from './model';
 import { notebookWizard, PAPER_NAMES, coverPreview, paperPreview } from './templates';
 import { PRESET_COLORS } from './palette';
-import { form, pickFile } from './dialogs';
+import { form, pickFile, rememberAnchor } from './dialogs';
 import { InkFlowView, PdfInkFlowView, VIEW_TYPE, PDF_VIEW_TYPE, RenderQuality } from './view';
 import { DEFAULT_SIDECAR_FOLDER, migratePdfSidecar } from './pdf-sidecar';
 import { registerIcons } from './icons';
@@ -40,7 +40,10 @@ export default class InkFlowPlugin extends Plugin {
   embedManager?:InkFlowEmbedManager;
   libraryIndex=new LibraryIndex();
   elements=new ElementLibrary();
+  private libraryIndexLoaded=false;
+  private libraryIndexLoading?:Promise<void>;
   private patchedPdfViews=new WeakSet<object>();
+  private pdfActions=new Set<HTMLElement>();
   private bypassNativeOnce=new WeakMap<WorkspaceLeaf,string>();
   private switchingPdfLeaves=new WeakSet<WorkspaceLeaf>();
   async onload(){
@@ -68,8 +71,6 @@ export default class InkFlowPlugin extends Plugin {
     if(!['off','warm','dark','auto'].includes(this.settings.readingFilter??''))this.settings.readingFilter='off';
     this.settings.excerptFolder=typeof this.settings.excerptFolder==='string'?this.settings.excerptFolder.trim():'';
     this.settings.ocrCommand=typeof this.settings.ocrCommand==='string'?this.settings.ocrCommand.trim():'';
-    await this.loadLibraryIndex();
-    await this.loadElements();
     this.registerView(VIEW_TYPE,leaf=>new InkFlowView(leaf,this));this.registerExtensions([...NOTEBOOK_EXTENSIONS],VIEW_TYPE);
     this.registerView(PDF_VIEW_TYPE,leaf=>new PdfInkFlowView(leaf,this));
     this.addRibbonIcon('pb-pen','新建手写笔记本',()=>void this.createNotebook());
@@ -116,23 +117,57 @@ export default class InkFlowPlugin extends Plugin {
     this.embedManager.register(this);
     this.registerEvent(this.app.vault.on('modify',file=>{if(file instanceof TFile&&isNotebookExtension(file.extension))this.libraryIndex.invalidate(file.path);}));
     this.registerEvent(this.app.vault.on('delete',file=>{if(file instanceof TFile&&isNotebookExtension(file.extension))this.libraryIndex.invalidate(file.path);}));
-    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFile){if(isNotebookExtension(file.extension))this.libraryIndex.rename(oldPath,file.path);else if(isNotebookPath(oldPath))this.libraryIndex.invalidate(oldPath);if(isPdfExtension(file.extension)){const openPdfViews=this.app.workspace.getLeavesOfType(PDF_VIEW_TYPE).map(l=>l.view).filter((v):v is PdfInkFlowView=>v instanceof PdfInkFlowView&&v.file===file);if(openPdfViews.length)void Promise.all(openPdfViews.map(v=>v.handleSourcePdfRename(oldPath,file.path)));else void migratePdfSidecar(this.app,oldPath,file.path,this.settings.pdfAnnotationFolder);}}}));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{
+      if(!(file instanceof TFile))return;
+      if(isNotebookExtension(file.extension))this.libraryIndex.rename(oldPath,file.path);
+      else if(isNotebookPath(oldPath))this.libraryIndex.invalidate(oldPath);
+      if(isPdfExtension(file.extension)){
+        const openPdfViews=this.app.workspace.getLeavesOfType(PDF_VIEW_TYPE)
+          .map(l=>l.view)
+          .filter((v):v is PdfInkFlowView=>v instanceof PdfInkFlowView&&v.file===file&&v.valid&&!v.closed);
+        if(openPdfViews.length){
+          void (async()=>{
+            await openPdfViews[0].handleSourcePdfRename(oldPath,file.path);
+            for(let i=1;i<openPdfViews.length;i++)openPdfViews[i].syncSourcePdfPath(oldPath,file.path);
+          })();
+        }else{
+          void migratePdfSidecar(this.app,oldPath,file.path,this.settings.pdfAnnotationFolder).then(migrated=>{
+            if(migrated)this.embedManager?.notifyPdfSidecarChanged(file.path);
+          });
+        }
+      }
+    }));
     this.addSettingTab(new InkFlowSettings(this));
   }
   onunload(){
+    rememberAnchor(null);
+    for(const el of this.pdfActions)el.remove();
+    this.pdfActions.clear();
     void this.embedManager?.unload();
     this.libraryIndex.clear();
+    this.libraryIndexLoaded=false;
+    this.libraryIndexLoading=undefined;
   }
   private libraryIndexPath(){return normalizePath(`${this.app.vault.configDir}/plugins/${this.manifest.id}/library-index.json`);}
   private elementsPath(){return normalizePath(`${this.app.vault.configDir}/plugins/${this.manifest.id}/elements.json`);}
   async loadLibraryIndex(){
-    try{
-      const path=this.libraryIndexPath();
-      await this.libraryIndex.load(async()=>{
-        if(!await this.app.vault.adapter.exists(path))return null;
-        return await this.app.vault.adapter.read(path);
-      });
-    }catch{/* Fallback cleanly to memory-only if adapter fails. */}
+    if(this.libraryIndexLoaded)return;
+    if(!this.libraryIndexLoading){
+      this.libraryIndexLoading=(async()=>{
+        try{
+          const path=this.libraryIndexPath();
+          await this.libraryIndex.load(async()=>{
+            if(!await this.app.vault.adapter.exists(path))return null;
+            return await this.app.vault.adapter.read(path);
+          });
+        }catch{/* Fallback cleanly to memory-only if adapter fails. */}
+        finally{
+          this.libraryIndexLoaded=true;
+          this.libraryIndexLoading=undefined;
+        }
+      })();
+    }
+    await this.libraryIndexLoading;
   }
   async saveLibraryIndex(){
     try{
@@ -216,7 +251,8 @@ export default class InkFlowPlugin extends Plugin {
     if(!file||!isPdfExtension(file.extension))return;
     if(!this.patchedPdfViews.has(view)){
       this.patchedPdfViews.add(view);
-      view.addAction('pb-pen','用 InkFlow 批注 PDF',()=>{const current=view.file;if(current&&isPdfExtension(current.extension))void this.openPdfInInkFlow(current,leaf);});
+      const btn=view.addAction('pb-pen','用 InkFlow 批注 PDF',()=>{const current=view.file;if(current&&isPdfExtension(current.extension))void this.openPdfInInkFlow(current,leaf);});
+      if(btn)this.pdfActions.add(btn);
     }
     if(this.settings.openPdfWithInkFlow){
       if(this.bypassNativeOnce.get(leaf)===file.path||this.switchingPdfLeaves.has(leaf))return;
@@ -232,6 +268,7 @@ class Library extends Modal {
   async onOpen(){
     this.titleEl.setText('InkFlow · 笔记本');const search=this.contentEl.createEl('input',{attr:{placeholder:'搜索名称、标签、书签、页面内容…',type:'search'}});search.addClass('pb-library-search');
     const list=this.contentEl.createDiv('pb-library');
+    await this.plugin.loadLibraryIndex();
     const files=this.app.vault.getFiles().filter(f=>isNotebookExtension(f.extension)).sort((a,b)=>b.stat.mtime-a.stat.mtime);
     const fileByPath=new Map(files.map(f=>[f.path,f]));
     const entries=await this.plugin.libraryIndex.getEntries(files,file=>this.app.vault.read(file));

@@ -1,24 +1,21 @@
-# InkFlow 0.8.0
+# InkFlow 0.8.1
 
-InkFlow 0.8.0 delivers a major reliability, annotation, and offline productivity upgrade across tablet, desktop, and Obsidian workflows:
+InkFlow 0.8.1 is a stability, handwriting-latency, and rendering performance release featuring 20 high/medium-priority bug fixes alongside major hot-path optimizations across tablet and desktop workflows:
 
-## New Offline Productivity Features
+## High & Medium Priority Bug Fixes
 
-- **Visual Interactive Crop Overlay**: Drag 8 handles directly over images and PDF pages with live percentage previews.
-- **Offline LaTeX Math Formulas (`F`)**: Built-in snippet chips and offline MathJax-to-SVG rendering (with vector fallback), double-click editing, full-text search, and lossless PDF/SVG export.
-- **Virtual Drafting Ruler (`G`)**: Draggable, 15°-snapping on-canvas ruler with graduation ticks, pen-edge straight-line projection, and live cm/px measurement.
-- **Area Excerpt Tool**: Box-select any region to save a high-res PNG to your vault, copy an Obsidian Markdown quote with a stable page backlink, or append directly into a target Markdown note.
-- **Annotation Digest & Incremental Markdown Sync**: Group highlights, stickies, formulas, and page summaries by page, color, or outline chapter, and incrementally re-sync between `<!-- inkflow-sync:start/end -->` markers without touching your manual notes.
-- **Local Audio Recording & Ink Timeline Replay**: Record offline vault audio with automatic `recordedAt` stroke timestamps, synced playback highlighting, and click-stroke-to-seek.
-- **Active Recall Review Mode & Spaced Repetition Flashcards**: Non-destructively hide mask tapes and answer/mask layers with step-reveal, 3-second auto-rehide, and exact state restoration on exit/save; export Obsidian Spaced Repetition flashcards.
-- **Eye-Care Reading Filters & Page OCR / Summary**: Non-destructive warm sepia and inverted dark reading filters plus searchable per-page summaries (`page.ocr`) and optional desktop offline CLI OCR.
+- **PDF Embeds & Sidecar Sync**: Scoped embed resource keys per file/mtime so multiple PDFs never collide in the shared PDF cache, tracked sidecar mtimes, and live-refreshed mounted PDF embeds when annotations are saved or renamed.
+- **Audio Sync & Undo**: Hardened `MediaRecorder` error cleanup, `NaN`/`Infinity` time formatting, WebM duration handling, and seek listener lifecycle; preserved `AudioNote.mime` in serialization and added `audioNotes` to undo/redo snapshots.
+- **Active Recall Review Mode**: Keyed review snapshots by `page.id` (surviving undo/redo clones) and added `withoutReviewMutations` so autosaves, snapshots, and exports stay canonical without resetting live review progress.
+- **Eraser & Geometry**: Prevented zero-width stroke infinite loops in standard eraser, clamped `ChunkIndex` bounds, eliminated `splitErasedStroke` call-stack overflow on large polygons, and expanded dirty rects for erased rotated tapes.
+- **PDF Selection, Clip Paths & Native Export**: Fixed SVG `H`/`V` clipping operators in PDF export, prevented multi-column PDF text selections from merging across gutters, fixed `bw`/`bh` and `pdfMarkup.quadPoints` scaling during resize, added 3/8-digit hex & layer-opacity support in native PDF export, and released PDF.js pages/loading tasks properly.
+- **Layers, Clipboard, Sidebar & Zoom Box**: Fixed layer lock checks, z-order preservation, and relative opacity in `mergeLayerDown`; coalesced slider drags into single Undo commits; cleaned up cross-book `recordedAt`/`pdfAnnotationId` and dangling connector bindings; preserved sidebar search focus; upgraded sync echo fingerprinting; and committed in-progress Zoom Box strokes on unmount.
 
-## Key Upgrades & Bug Fixes
+## Performance & UX Optimizations
 
-- **PDF & Sidebar**: Multi-line selections merge into unified multi-quad markups, vertical CJK text columns merge cleanly, sidebar now provides 4 tabs (Pages / TOC / Bookmarks / Annotations), custom `page.outline` exports into PDF bookmarks, and ```` ```inkflow ```` embeds now support annotated PDF pages.
-- **Drawing, Layers & Search**: Live straight-line preview (±8° snap), 8-handle resize with aspect lock + 15° rotation snap + live HUD, full style eyedropper, complete layer management (rename, reorder, 10%–100% opacity, move selection, merge down, clear), clickable page-level Library search matches, and a draggable immersive floating pen pill.
-- **Stability & Bug Fixes**: Fixed margin expansion bounds & crop clamping, PDF deep-link `pageNum` fallback across reloads, sticker import dimension cache collision, PDF write-back hidden-layer & metadata preservation, eraser takeover recovery, rotated PDF text-layer alignment, Zoom Box aspect ratio & S Pen parity, lock enforcement across page/layer/connectors, tooltip DOM leak cleanup, and hex color normalization.
-- **Engineering & CI**: Unified `npm test` suite, `versions.json` release check, PR/push CI workflow, and test-gated release packaging.
+- **Lower Handwriting Latency**: Deferred snapshots for pen/shape/tape strokes, zero-clone live stroke previews, single `getBoundingClientRect()` per frame with coalesced sample deduplication, dirty-rect clearing on live pen overlays, precomputed move-snap bounds, quickselect auto-shape recognition, and zero-allocation page-cached Undo snapshots.
+- **Faster Rendering & Lower Memory**: Compiled `Path2D` and text-wrap caching in `Renderer`, 4-slot infinite dot-tile LRU, offscreen minimap caching, synchronous paginated image fast path, async `canvas.toBlob()` PNG encoding, and removal of synchronous scroll repaints.
+- **Faster Search, Lighter Obsidian Overhead & Startup**: Plain-text pre-filtering and O(1) per-page match indexing in `PdfSearchController`, container-scoped tooltip `MutationObserver` (eliminating global `document.body` subtree observation during Markdown editing), lazy startup loading for Library/Elements, linear O(N) annotation chapter export, deduplicated `styles.css`, link URL editing, and no-op inline edit Undo suppression.
 
 ## Installation
 
@@ -26,5 +23,5 @@ Download **main.js**, **manifest.json**, and **styles.css**, or extract **inkflo
 
 ## Validation
 
-- `npm run build` (`tsc --noEmit` + esbuild) and `npm run package` pass cleanly (`0.8.0`).
-- All 14 repository verification suites pass via `npm test` (including new `scripts/check-v080.mjs`).
+- `npm run build` (`tsc --noEmit` + esbuild) and `npm run package` pass cleanly (`0.8.1`).
+- All 14 repository verification suites pass via `npm test`, plus 12 targeted regression & optimization checks.

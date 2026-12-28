@@ -161,18 +161,7 @@ function needsVirtualSpace(prev: TextRun, curr: TextRun): boolean {
   return gap > spaceThreshold;
 }
 
-/**
- * Finds query matches across joined TextRuns (including cross-run phrases) and maps
- * matched character offsets back to proportional sub-rects in each involved run.
- */
-export function findMatchesInRuns(
-  runs: readonly TextRun[],
-  query: string,
-  pageIndex: number,
-  pageId: string,
-  caseSensitive = false,
-): PdfSearchMatch[] {
-  if (!runs.length || !query || !query.trim()) return [];
+function joinRunsText(runs: readonly TextRun[]): { fullText: string; segments: Array<{ run: TextRun; start: number; end: number }> } {
   const segments: Array<{ run: TextRun; start: number; end: number }> = [];
   let fullText = '';
   let prev: TextRun | undefined;
@@ -188,6 +177,22 @@ export function findMatchesInRuns(
     segments.push({ run, start, end });
     prev = run;
   }
+  return { fullText, segments };
+}
+
+/**
+ * Finds query matches across joined TextRuns (including cross-run phrases) and maps
+ * matched character offsets back to proportional sub-rects in each involved run.
+ */
+export function findMatchesInRuns(
+  runs: readonly TextRun[],
+  query: string,
+  pageIndex: number,
+  pageId: string,
+  caseSensitive = false,
+): PdfSearchMatch[] {
+  if (!runs.length || !query || !query.trim()) return [];
+  const { fullText, segments } = joinRunsText(runs);
 
   const hits = findOffsets(fullText, query, caseSensitive);
   if (!hits.length) return [];
@@ -357,13 +362,17 @@ function pageRunCacheKey(page: Page): string {
   ]);
 }
 
+const MAX_TEXT_CACHE_PAGES = 2000;
+
 /**
  * Manages cached PDF text extraction, incremental async search across `book.pages`,
  * cancellation via `AbortController`, and the floating `.pb-search-bar` UI inside `.pb-stage`.
  */
 export class PdfSearchController {
   private runCache = new Map<string, TextRun[]>();
+  private pageTextCache = new Map<string, string>();
   private matches: PdfSearchMatch[] = [];
+  private matchesByPage = new Map<string, { matches: PdfSearchMatch[]; indices: number[] }>();
   private activeIndex = -1;
   private query = '';
   private caseSensitive = false;
@@ -401,12 +410,53 @@ export class PdfSearchController {
     }
   }
 
+  private setCachedPageText(key: string, lowerText: string): void {
+    this.pageTextCache.delete(key);
+    this.pageTextCache.set(key, lowerText);
+    while (this.pageTextCache.size > MAX_TEXT_CACHE_PAGES) {
+      const oldest = this.pageTextCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.pageTextCache.delete(oldest);
+    }
+  }
+
+  private resetMatches(): void {
+    this.matches = [];
+    this.matchesByPage.clear();
+    this.activeIndex = -1;
+  }
+
+  private appendPageMatches(pageId: string, pageHits: PdfSearchMatch[]): void {
+    const startIdx = this.matches.length;
+    this.matches.push(...pageHits);
+    let bucket = this.matchesByPage.get(pageId);
+    if (!bucket) {
+      bucket = { matches: [], indices: [] };
+      this.matchesByPage.set(pageId, bucket);
+    }
+    for (let k = 0; k < pageHits.length; k++) {
+      bucket.matches.push(pageHits[k]);
+      bucket.indices.push(startIdx + k);
+    }
+  }
+
   isOpen(): boolean {
     return this.opened;
   }
 
   getMatches(): readonly PdfSearchMatch[] {
     return this.matches;
+  }
+
+  getPageMatches(pageId: string): readonly PdfSearchMatch[] {
+    return this.matchesByPage.get(pageId)?.matches ?? [];
+  }
+
+  getActiveIndexOnPage(pageId: string): number {
+    const active = this.getActiveMatch();
+    if (!active || active.pageId !== pageId) return -1;
+    const bucket = this.matchesByPage.get(pageId);
+    return bucket ? bucket.indices.indexOf(this.activeIndex) : -1;
   }
 
   getActiveIndex(): number {
@@ -465,8 +515,7 @@ export class PdfSearchController {
     if (!this.opened) return;
     this.opened = false;
     this.cancelPending();
-    this.matches = [];
-    this.activeIndex = -1;
+    this.resetMatches();
     this.syncUi();
     this.options.onChange?.(this.matches, this.activeIndex);
     this.options.onClose?.();
@@ -475,11 +524,15 @@ export class PdfSearchController {
   clearCache(pageId?: string): void {
     if (!pageId) {
       this.runCache.clear();
+      this.pageTextCache.clear();
       return;
     }
     const prefix = JSON.stringify([pageId]).slice(0, -1) + ',';
     for (const key of this.runCache.keys()) {
       if (key.startsWith(prefix)) this.runCache.delete(key);
+    }
+    for (const key of this.pageTextCache.keys()) {
+      if (key.startsWith(prefix)) this.pageTextCache.delete(key);
     }
   }
 
@@ -488,8 +541,8 @@ export class PdfSearchController {
     this.opened = false;
     this.cancelPending();
     this.runCache.clear();
-    this.matches = [];
-    this.activeIndex = -1;
+    this.pageTextCache.clear();
+    this.resetMatches();
     this.bar?.remove();
     this.bar = undefined;
     this.input = undefined;
@@ -529,8 +582,7 @@ export class PdfSearchController {
     this.userNavigated = false;
 
     if (!query || !query.trim()) {
-      this.matches = [];
-      this.activeIndex = -1;
+      this.resetMatches();
       this.syncCounter();
       this.options.onChange?.(this.matches, this.activeIndex);
       return [];
@@ -544,9 +596,10 @@ export class PdfSearchController {
     const pdfs = this.options.getPdfs();
     const caseSensitive = this.caseSensitive;
     const showResolved = this.options.showResolved ? this.options.showResolved() : true;
+    const needleLower = query.toLowerCase();
+    const compactNeedle = needleLower.replace(/\s+/g, '');
 
-    this.matches = [];
-    this.activeIndex = -1;
+    this.resetMatches();
     this.syncCounter();
     this.options.onChange?.(this.matches, this.activeIndex);
 
@@ -559,7 +612,17 @@ export class PdfSearchController {
       if (bg && book.resources[bg.resource]?.type === 'pdf') {
         const cacheKey = pageRunCacheKey(page);
         let runs = this.getCachedRuns(cacheKey);
+        let skipPdf = false;
         if (!runs) {
+          const cachedLower = this.pageTextCache.get(cacheKey);
+          if (cachedLower !== undefined) {
+            if (!cachedLower.includes(needleLower)) skipPdf = true;
+          } else if (!page.backgroundCrop && page.pdfText) {
+            const compactPdfText = page.pdfText.toLowerCase().replace(/\s+/g, '');
+            if (compactNeedle && !compactPdfText.includes(compactNeedle)) skipPdf = true;
+          }
+        }
+        if (!skipPdf && !runs) {
           try {
             runs = await pdfs.withDocument(bg.resource, book, async pdf => {
               if (signal.aborted || this.destroyed || epoch !== this.searchEpoch) return [];
@@ -577,7 +640,12 @@ export class PdfSearchController {
               }
             });
             if (!signal.aborted && !this.destroyed && epoch === this.searchEpoch) {
-              this.setCachedRuns(cacheKey, runs);
+              const lowerText = joinRunsText(runs).fullText.toLowerCase();
+              this.setCachedPageText(cacheKey, lowerText);
+              // Only occupy heavy runCache slots when the page matched or cache still has headroom.
+              if (lowerText.includes(needleLower) || this.runCache.size < MAX_RUN_CACHE_PAGES) {
+                this.setCachedRuns(cacheKey, runs);
+              }
             }
           } catch (error) {
             if (error instanceof Error && ['AbortError', 'RenderingCancelledException'].includes(error.name)) {
@@ -588,7 +656,7 @@ export class PdfSearchController {
           }
         }
         if (signal.aborted || this.destroyed || epoch !== this.searchEpoch) return this.matches;
-        if (runs.length) {
+        if (runs?.length) {
           pageHits.push(...findMatchesInRuns(runs, query, i, page.id, caseSensitive));
         }
       }
@@ -608,7 +676,7 @@ export class PdfSearchController {
 
       if (pageHits.length) {
         const hadNone = this.activeIndex < 0;
-        this.matches.push(...pageHits);
+        this.appendPageMatches(page.id, pageHits);
         if (hadNone && !this.userNavigated) {
           this.activeIndex = 0;
         }

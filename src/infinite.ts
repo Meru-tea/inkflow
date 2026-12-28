@@ -63,7 +63,10 @@ export function pinchTransform(
 }
 
 export function itemAABB(o: Pick<Item, 'x' | 'y' | 'w' | 'h' | 'rotation' | 'width'>, extraPad = 0): Rect {
-  const a = (o.rotation || 0) * Math.PI / 180;
+  if (!o.rotation) {
+    return { x: o.x - extraPad, y: o.y - extraPad, w: o.w + extraPad * 2, h: o.h + extraPad * 2 };
+  }
+  const a = o.rotation * Math.PI / 180;
   const c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
   const halfW = (o.w * c + o.h * s) / 2 + extraPad;
   const halfH = (o.w * s + o.h * c) / 2 + extraPad;
@@ -118,7 +121,7 @@ export function isDarkPaperColor(hex: string): boolean {
   return lum < 128;
 }
 
-let cachedDotTile: { key: string; canvas: HTMLCanvasElement } | undefined;
+const cachedDotTiles = new Map<string, HTMLCanvasElement>();
 
 export function drawInfiniteBackground(
   ctx: CanvasRenderingContext2D,
@@ -155,8 +158,11 @@ export function drawInfiniteBackground(
       const tilePx = Math.max(4, Math.min(512, Math.round(cell * dpr)));
       const radius = Math.max(0.9, Math.min(2.2, 1.15 * dpr));
       const key = `${tilePx}:${radius.toFixed(2)}:${dotColor}`;
-      let tile = cachedDotTile?.key === key ? cachedDotTile.canvas : undefined;
-      if (!tile) {
+      let tile = cachedDotTiles.get(key);
+      if (tile) {
+        cachedDotTiles.delete(key);
+        cachedDotTiles.set(key, tile);
+      } else {
         tile = document.createElement('canvas');
         tile.width = tile.height = tilePx;
         const tctx = tile.getContext('2d');
@@ -170,7 +176,15 @@ export function drawInfiniteBackground(
             }
           }
         }
-        cachedDotTile = { key, canvas: tile };
+        cachedDotTiles.set(key, tile);
+        if (cachedDotTiles.size > 4) {
+          const oldestKey = cachedDotTiles.keys().next().value;
+          if (oldestKey !== undefined) {
+            const oldest = cachedDotTiles.get(oldestKey);
+            if (oldest) oldest.width = oldest.height = 1;
+            cachedDotTiles.delete(oldestKey);
+          }
+        }
       }
       const pattern = ctx.createPattern(tile, 'repeat');
       if (pattern) {

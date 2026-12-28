@@ -18,31 +18,50 @@ export function mergeLineRects(raw: readonly PageRect[]): PageRect[] {
   if (!valid.length) return [];
   const verticalCount = valid.filter(r => r.h > r.w * 1.45).length;
   const isVertical = valid.length >= 2 && verticalCount > valid.length * 0.6;
-  const sorted = [...valid].sort((a, b) =>
-    isVertical ? (b.x - a.x || a.y - b.y) : (a.y - b.y || a.x - b.x),
+  const byBandAxis = [...valid].sort((a, b) =>
+    isVertical
+      ? ((b.x + b.w / 2) - (a.x + a.w / 2)) || (a.y - b.y)
+      : ((a.y + a.h / 2) - (b.y + b.h / 2)) || (a.x - b.x),
   );
-  const merged: PageRect[] = [];
-  for (const r of sorted) {
-    const prev = merged[merged.length - 1];
-    if (prev) {
-      const sameRun = isVertical
-        ? Math.abs((prev.x + prev.w / 2) - (r.x + r.w / 2)) <= Math.max(prev.w, r.w) * 0.55
-          && r.y <= prev.y + prev.h + Math.max(prev.w, r.w) * 0.9
-        : Math.abs((prev.y + prev.h / 2) - (r.y + r.h / 2)) <= Math.max(prev.h, r.h) * 0.55
-          && r.x <= prev.x + prev.w + Math.max(prev.h, r.h) * 0.9;
-      if (sameRun) {
-        const minX = Math.min(prev.x, r.x);
-        const minY = Math.min(prev.y, r.y);
-        const maxX = Math.max(prev.x + prev.w, r.x + r.w);
-        const maxY = Math.max(prev.y + prev.h, r.y + r.h);
-        prev.x = minX;
-        prev.y = minY;
-        prev.w = maxX - minX;
-        prev.h = maxY - minY;
-        continue;
-      }
+  const bands: { center: number; thick: number; rects: PageRect[] }[] = [];
+  for (const r of byBandAxis) {
+    const center = isVertical ? r.x + r.w / 2 : r.y + r.h / 2;
+    const thick = isVertical ? r.w : r.h;
+    const band = bands[bands.length - 1];
+    if (band && Math.abs(band.center - center) <= Math.max(band.thick, thick) * 0.55) {
+      band.rects.push(r);
+      band.thick = Math.max(band.thick, thick);
+      band.center = (band.center * (band.rects.length - 1) + center) / band.rects.length;
+    } else {
+      bands.push({ center, thick, rects: [r] });
     }
-    merged.push({ ...r });
+  }
+  const merged: PageRect[] = [];
+  for (const band of bands) {
+    band.rects.sort((a, b) => (isVertical ? a.y - b.y : a.x - b.x));
+    const bandMerged: PageRect[] = [];
+    for (const r of band.rects) {
+      const prev = bandMerged[bandMerged.length - 1];
+      if (prev) {
+        const gap = Math.max(isVertical ? prev.w : prev.h, isVertical ? r.w : r.h) * 0.9;
+        const adjacent = isVertical
+          ? r.y <= prev.y + prev.h + gap && r.y + r.h >= prev.y - gap
+          : r.x <= prev.x + prev.w + gap && r.x + r.w >= prev.x - gap;
+        if (adjacent) {
+          const minX = Math.min(prev.x, r.x);
+          const minY = Math.min(prev.y, r.y);
+          const maxX = Math.max(prev.x + prev.w, r.x + r.w);
+          const maxY = Math.max(prev.y + prev.h, r.y + r.h);
+          prev.x = minX;
+          prev.y = minY;
+          prev.w = maxX - minX;
+          prev.h = maxY - minY;
+          continue;
+        }
+      }
+      bandMerged.push({ ...r });
+    }
+    merged.push(...bandMerged);
   }
   return merged;
 }

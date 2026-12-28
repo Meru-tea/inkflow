@@ -49,10 +49,37 @@ function rotatedBox(points:XY[],angle:number) {
 }
 
 type Candidate = { object:Item; contour:XY[]; perimeter:number };
-const quantile=(values:number[],fraction:number)=>{const sorted=[...values].sort((a,b)=>a-b);return sorted[Math.round((sorted.length-1)*fraction)];};
-const mean=(values:number[])=>values.reduce((sum,n)=>sum+n,0)/Math.max(1,values.length);
+let selectBuf=new Float64Array(256);
+const quantile=(values:number[],fraction:number)=>{
+  const n=values.length;
+  if(!n)return 0;
+  if(n>selectBuf.length)selectBuf=new Float64Array(Math.max(n,selectBuf.length*2));
+  for(let i=0;i<n;i++)selectBuf[i]=values[i];
+  const k=Math.round((n-1)*fraction);
+  let left=0,right=n-1;
+  while(left<right){
+    const pivot=selectBuf[(left+right)>>1];
+    let i=left,j=right;
+    while(i<=j){
+      while(selectBuf[i]<pivot)i++;
+      while(selectBuf[j]>pivot)j--;
+      if(i<=j){const t=selectBuf[i];selectBuf[i]=selectBuf[j];selectBuf[j]=t;i++;j--;}
+    }
+    if(k<=j)right=j;
+    else if(k>=i)left=i;
+    else break;
+  }
+  return selectBuf[k];
+};
+const mean=(values:number[])=>{let sum=0;for(let i=0;i<values.length;i++)sum+=values[i];return sum/Math.max(1,values.length);};
 function pathDistance(p:XY,path:XY[]){let best=Infinity;for(let i=1;i<path.length;i++)best=Math.min(best,segmentDistance(p,path[i-1],path[i]));return best;}
-function robustSquared(errors:number[]){const limit=quantile(errors,.92);return mean(errors.map(error=>Math.min(error,limit)**2));}
+function robustSquared(errors:number[]){
+  if(!errors.length)return 0;
+  const limit=quantile(errors,.92);
+  let sum=0;
+  for(let i=0;i<errors.length;i++){const e=errors[i]<limit?errors[i]:limit;sum+=e*e;}
+  return sum/errors.length;
+}
 function worldPoint(p:XY,angle:number):XY{const c=Math.cos(angle),s=Math.sin(angle);return[p[0]*c-p[1]*s,p[0]*s+p[1]*c];}
 
 /** Fit all four edges together. Rounded corners and endpoint overlap do not add vertices. */

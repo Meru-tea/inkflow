@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.1
+
+- **High & Medium Priority Bug Fixes**:
+  - **PDF Embeds & Sidecar Refresh**: Scoped PDF/notebook resource keys by `${path}:${mtime}` in `embed.ts` to prevent cross-document PDF cache collisions, incorporated sidecar mtime into embed cache keys, and added `notifyPdfSidecarChanged` to live-refresh mounted PDF embeds on save/rename.
+  - **Audio Recording & Undo**: Guarded `formatAudioTime` against `NaN`/`Infinity`, released microphone tracks on `MediaRecorder` startup failure, handled WebM `Infinity` durations, cleaned up pending seek listeners, preserved `AudioNote.mime` in `parseBook`, and included `audioNotes` in undo/redo snapshots.
+  - **Active Recall Review Mode**: Keyed review snapshots by `page.id` instead of `WeakMap<Page>` so undo/redo clones stay tracked; added `withoutReviewMutations` and `reapplyAfterHistory` so autosaves, snapshots, and exports remain canonical without resetting live review progress.
+  - **Eraser & Geometry Robustness**: Clamped standard-eraser `ChunkIndex` bounds, guarded zero-width/zero-height strokes against division-by-zero loops, replaced `Math.min(...xs)` spread in `splitErasedStroke` to prevent stack overflow on large polygons, and expanded tape erase dirty rects with rotated AABBs.
+  - **PDF Annotations, Multi-Column Selection & Resize**: Added full `M/L/H/V/Z` SVG path tracking in `pdf-annotations.ts` `clipCommands`, banded multi-column `mergeLineRects` so column gutters are never bridged, scaled `bw`/`bh` and `pdfMarkup.quadPoints` accurately during resize, guarded malformed PDF annotation `rect` arrays, supported 3/8-digit hex + layer opacity in native PDF export, and destroyed `loadingTask` on `PDFs.clear()`.
+  - **Layers, Clipboard, Sidebar & Lifecycle**: Enforced page/layer lock checks, z-order preservation, and relative opacity adjustment in `mergeLayerDown`; coalesced font-size, line-height, and layer-opacity slider drags into single Undo entries; cloned pasted resources, stripped cross-book `recordedAt`/`pdfAnnotationId`, cleared dangling connector bindings, and used rotated AABBs for element assets; deduplicated multi-tab PDF rename handling and cleaned up injected PDF action buttons on unload; separated paged sidebar header from `.pb-sidebar-body` to keep search focus, deduped outline/bookmarks, ensured `page.cleanup()` in `pdfTextLayer`, upgraded `dataFingerprint` to full dual-FNV hashing with concurrent `inFlightWriteSigs`, blocked paged-to-infinite transfers, and finished active Zoom Box strokes on unmount.
+- **Performance Optimizations**:
+  - **Handwriting Latency & Rendering**: Deferred undo snapshots on pen/shape/tape/selection-only gestures, added zero-clone `inkStrokePreview`, cached `getBoundingClientRect()` once per `pointerMove` with coalesced event deduplication, added dirty-rect clearing (`penPreviewRects`) during live pen previews, precomputed move-snap bounds, upgraded `SnapshotStore` with zero-allocation field diffing and page-level `WeakMap` caching, cached compiled `Path2D`/tape outlines/pencil patterns/text wraps in `Renderer`, added zero-rotation fast path in `itemAABB` and 4-entry dot-tile LRU, replaced `auto-shape` sort with quickselect, cached offscreen minimap rendering and `contentBounds`, enabled sync image fast path in paginated `paint()`, removed synchronous scroll `paintUI`, batched ruler ticks, and switched PNG encoding to async `canvas.toBlob()`.
+  - **Search, Tooltips & Startup**: Added lightweight `pageTextCache` and `page.pdfText` pre-filtering plus O(1) `matchesByPage` indexing in `PdfSearchController`, replaced global `document.body` subtree `MutationObserver` in `tooltips.ts` with shallow body + scoped container observers, and made Library index & elements loading lazy instead of blocking plugin startup.
+- **Engineering & UX Polish**:
+  - Consolidated 4 historical override waves in `styles.css` while preserving all mobile `touch-action` and layout invariants.
+  - Optimized annotation export chapter tracking to O(N), preserved `> ` callout quoting on multiline comments, and anchored `mergeSyncedSection` end-marker search after `startMarker`.
+  - Coalesced PDF text selection bar triggers, batched floating-pill/eyedropper `saveSettings()` calls, enabled editing link target URLs in `editItem`, skipped no-op Undo snapshots on unchanged inline text edits, and aligned keyboard width bounds (`0.5–30`).
+
 ## 0.8.0
 
 - **New Offline Productivity Features**:

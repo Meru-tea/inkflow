@@ -169,12 +169,23 @@ export class ZoomBoxController {
     this.paintFrame = undefined;
     if (this.advanceTimer !== undefined) window.clearTimeout(this.advanceTimer);
     this.advanceTimer = undefined;
+    if (this.activePointer !== undefined) {
+      const moved = this.moved;
+      this.activePointer = undefined;
+      this.activePointerType = undefined;
+      this.lastPagePt = undefined;
+      this.host.onStrokeEnd(moved, false);
+    }
     this.activePointer = undefined;
+    this.activePointerType = undefined;
+    this.lastPagePt = undefined;
     this.hoverPt = undefined;
     this.el?.remove();
     this.el = undefined;
     this.canvas = undefined;
   }
+
+  private lastPagePt?: [number, number];
 
   isOpen(): boolean {
     return Boolean(this.el?.isConnected);
@@ -280,9 +291,7 @@ export class ZoomBoxController {
     }
   }
 
-  private mapEvent(e: PointerEvent): { pt: Point; localX: number; cssW: number } {
-    const canvas = this.canvas!;
-    const box = canvas.getBoundingClientRect();
+  private mapEvent(e: PointerEvent, box = this.canvas!.getBoundingClientRect()): { pt: Point; localX: number; cssW: number } {
     const localX = e.clientX - box.left;
     const localY = e.clientY - box.top;
     const [px, py] = zoomBoxLocalToPage(localX, localY, box.width, box.height, this.rect);
@@ -295,7 +304,11 @@ export class ZoomBoxController {
     e.stopPropagation();
     if (this.activePointer !== undefined && this.activePointerType === e.pointerType) return;
     if (this.activePointer !== undefined && this.activePointerType !== e.pointerType) {
-      this.host.onStrokeEnd(this.moved, false);
+      const prevMoved = this.moved;
+      this.activePointer = undefined;
+      this.activePointerType = undefined;
+      this.lastPagePt = undefined;
+      this.host.onStrokeEnd(prevMoved, false);
     }
     this.canvas.setPointerCapture(e.pointerId);
     const { pt, localX } = this.mapEvent(e);
@@ -311,6 +324,7 @@ export class ZoomBoxController {
     this.activePointerType = e.pointerType;
     this.moved = false;
     this.lastLocalX = localX;
+    this.lastPagePt = [pt[0], pt[1]];
     this.hoverPt = [pt[0], pt[1]];
     this.requestPaint();
   }
@@ -326,10 +340,14 @@ export class ZoomBoxController {
       return;
     }
     e.preventDefault();
-    const events = [...(e.getCoalescedEvents?.() ?? []), e];
+    const box = this.canvas.getBoundingClientRect();
+    const ce = e.getCoalescedEvents?.();
+    const events = ce?.length ? ce : [e];
     for (const sample of events) {
-      const { pt, localX } = this.mapEvent(sample);
+      const { pt, localX } = this.mapEvent(sample, box);
+      if (this.lastPagePt && Math.hypot(pt[0] - this.lastPagePt[0], pt[1] - this.lastPagePt[1]) < 0.2) continue;
       this.lastLocalX = localX;
+      this.lastPagePt = [pt[0], pt[1]];
       this.hoverPt = [pt[0], pt[1]];
       this.moved = true;
       this.host.onStrokeMove(pt, sample);
@@ -342,11 +360,14 @@ export class ZoomBoxController {
     const { pt, localX, cssW } = this.mapEvent(e);
     this.lastLocalX = localX;
     this.hoverPt = [pt[0], pt[1]];
-    this.host.onStrokeMove(pt, e);
+    if (!this.lastPagePt || Math.hypot(pt[0] - this.lastPagePt[0], pt[1] - this.lastPagePt[1]) >= 0.2) {
+      this.host.onStrokeMove(pt, e);
+    }
     const isEraser = this.host.getTool() === 'eraser' || (e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0 || e.button === 2));
     const inAdvanceZone = this.autoAdvance && !isEraser && localX >= cssW * 0.72;
     this.activePointer = undefined;
     this.activePointerType = undefined;
+    this.lastPagePt = undefined;
     this.host.onStrokeEnd(true, inAdvanceZone);
     this.requestPaint();
     if (inAdvanceZone) {
@@ -360,9 +381,11 @@ export class ZoomBoxController {
 
   private onPointerCancel(e: PointerEvent): void {
     if (this.activePointer !== e.pointerId) return;
+    const moved = this.moved;
     this.activePointer = undefined;
     this.activePointerType = undefined;
-    this.host.onStrokeEnd(this.moved, false);
+    this.lastPagePt = undefined;
+    this.host.onStrokeEnd(moved, false);
     this.requestPaint();
   }
 }

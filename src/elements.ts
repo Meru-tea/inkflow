@@ -5,6 +5,8 @@ import { Item, Notebook, Resource, clone, item, uid } from './model';
 import { panelHeader, section } from './panels';
 import { Renderer } from './render';
 import { pasteItems, selectionClipboard } from './selection-clipboard';
+import { itemAABB } from './infinite';
+import { clearDanglingBindings } from './shape-connectors';
 
 export interface ElementAsset {
   id: string;
@@ -72,10 +74,11 @@ export function normalizeAssetBounds(rawItems: readonly Item[]): { items: Item[]
   if (!cloned.length) return { items: [], width: 1, height: 1 };
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const o of cloned) {
-    minX = Math.min(minX, o.x);
-    minY = Math.min(minY, o.y);
-    maxX = Math.max(maxX, o.x + o.w);
-    maxY = Math.max(maxY, o.y + o.h);
+    const b = itemAABB(o, 0);
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.w);
+    maxY = Math.max(maxY, b.y + b.h);
   }
   for (const o of cloned) {
     o.x -= minX;
@@ -83,7 +86,9 @@ export function normalizeAssetBounds(rawItems: readonly Item[]): { items: Item[]
     o.locked = false;
     delete o.pdfAnnotationId;
     delete o.layerId;
+    delete o.recordedAt;
   }
+  clearDanglingBindings(cloned);
   return {
     items: cloned,
     width: Math.max(10, maxX - minX),

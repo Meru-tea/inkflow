@@ -170,7 +170,8 @@ export async function importPdfPages(pdf:PDFDocumentProxy,key:string,name:string
       for(const a of await source.getAnnotations()){
         if(a.annotationFlags&35)continue;
         if(a.subtype==='Popup')continue;
-        const original=archive?.pages[i]?.annotations.find(v=>v.id===a.id&&v.contents===(a.contentsObj?.str??a.contents??'')&&v.rect.every((v,j)=>Math.abs(v-a.rect[j])<.01)&&matchesNative(v.native,a));
+        if(!Array.isArray(a.rect)||a.rect.length<4)continue;
+        const original=archive?.pages[i]?.annotations.find(v=>v.id===a.id&&v.contents===(a.contentsObj?.str??a.contents??'')&&Array.isArray(v.rect)&&v.rect.length>=4&&v.rect.every((val,j)=>Math.abs(val-a.rect[j])<.01)&&matchesNative(v.native,a));
         if(a.annotationType===2){
           const [x1,y1]=vp.convertToViewportPoint(a.rect[0],a.rect[1]),[x2,y2]=vp.convertToViewportPoint(a.rect[2],a.rect[3]),link={x:Math.min(x1,x2),y:Math.min(y1,y2),w:Math.abs(x2-x1),h:Math.abs(y2-y1),url:linkUrl(a)}as NonNullable<Page['pdfLinks']>[number];
           if(!original){if(a.dest)pending.push({page:p,link,dest:a.dest});if(link.url||a.dest)p.pdfLinks.push(link);continue;}

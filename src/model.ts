@@ -162,6 +162,7 @@ export function parseBook(text: string): Notebook {
         vaultPath: a.vaultPath.trim(),
         created: typeof a.created === 'string' ? a.created : new Date().toISOString(),
         durationMs: Number.isFinite(a.durationMs) && a.durationMs >= 0 ? a.durationMs : 0,
+        ...(typeof a.mime === 'string' && a.mime.trim() ? { mime: a.mime.trim() } : {}),
         ...(typeof a.pageId === 'string' && a.pageId ? { pageId: a.pageId } : {}),
       }));
     }

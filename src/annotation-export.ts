@@ -1,4 +1,4 @@
-import { Item, Notebook, Page, normalizeHexColor } from './model';
+import { Item, Notebook, normalizeHexColor } from './model';
 import { isItemVisibleOnPage } from './layer-model';
 
 export type AnnotationGroupBy = 'page' | 'color' | 'outline';
@@ -95,27 +95,21 @@ function kindTitleZh(kind: CollectedAnnotation['kind']): string {
   }
 }
 
-function chapterForPage(pages: Page[], idx: number): string {
-  for (let i = idx; i >= 0; i--) {
-    const p = pages[i];
-    const heading = p.pdfBookmarks?.[0]?.title?.trim() || p.outline?.trim();
-    if (heading) return heading;
-  }
-  return '未分章节';
-}
-
 export function collectBookAnnotations(book: Notebook, opts: AnnotationExportOptions): CollectedAnnotation[] {
   const includeText = opts.includeText !== false;
   const includeFormulas = opts.includeFormulas !== false;
   const includeOcr = opts.includeOcr !== false;
   const showResolved = opts.showResolved ?? false;
   const out: CollectedAnnotation[] = [];
+  let currentChapter = '未分章节';
 
   for (let i = 0; i < book.pages.length; i++) {
     const page = book.pages[i];
     const pageNumber = i + 1;
     const pageTitle = page.title.trim() || `第 ${pageNumber} 页`;
-    const chapter = chapterForPage(book.pages, i);
+    const heading = page.pdfBookmarks?.[0]?.title?.trim() || page.outline?.trim();
+    if (heading) currentChapter = heading;
+    const chapter = currentChapter;
     const pageUrl = buildStablePageUrl(opts.vaultName, opts.filePath, page.id, pageNumber);
 
     for (const o of page.items ?? []) {
@@ -168,7 +162,8 @@ function renderAnnotationBlock(a: CollectedAnnotation): string {
     bodyLines.push(...a.text.replace(/\r/g, '').split('\n'));
   }
   if (a.comment) {
-    bodyLines.push('', `**批注**：${a.comment.replace(/\r/g, '')}`);
+    const commentLines = a.comment.replace(/\r/g, '').split('\n');
+    bodyLines.push('', `**批注**：${commentLines[0]}`, ...commentLines.slice(1));
   }
   const quoted = bodyLines.map(line => (line ? `> ${line}` : '>')).join('\n');
   return `> [!${callout}] ${title}\n${quoted}`;
@@ -231,8 +226,8 @@ export function mergeSyncedSection(existingMarkdown: string, syncId: string, gen
   const block = `${startMarker}\n${generatedBody.trim()}\n${endMarker}`;
 
   const startIdx = existingMarkdown.indexOf(startMarker);
-  const endIdx = existingMarkdown.indexOf(endMarker);
-  if (startIdx >= 0 && endIdx > startIdx) {
+  const endIdx = startIdx >= 0 ? existingMarkdown.indexOf(endMarker, startIdx + startMarker.length) : -1;
+  if (startIdx >= 0 && endIdx >= startIdx + startMarker.length) {
     const before = existingMarkdown.slice(0, startIdx);
     const after = existingMarkdown.slice(endIdx + endMarker.length);
     return `${before}${block}${after}`;

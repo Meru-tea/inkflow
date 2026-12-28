@@ -215,9 +215,12 @@ export class VirtualRulerOverlay {
     };
     this.el.addEventListener('pointerup', endDrag);
     this.el.addEventListener('pointercancel', endDrag);
+    this.el.addEventListener('lostpointercapture', endDrag);
 
     this.render();
   }
+
+  private lastTicksKey = '';
 
   setMeasure(px: number | null): void {
     this.lengthBadge.textContent = px && px > 1 ? `· ${formatRulerLength(px)}` : '';
@@ -242,6 +245,9 @@ export class VirtualRulerOverlay {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cw = Math.max(1, Math.round(w * dpr));
     const ch = Math.max(1, Math.round(h * dpr));
+    const key = `${cw}:${ch}:${z.toFixed(3)}:${this.state.length}`;
+    if (this.lastTicksKey === key && this.ticksCanvas.width === cw && this.ticksCanvas.height === ch) return;
+    this.lastTicksKey = key;
     if (this.ticksCanvas.width !== cw || this.ticksCanvas.height !== ch) {
       this.ticksCanvas.width = cw;
       this.ticksCanvas.height = ch;
@@ -257,18 +263,22 @@ export class VirtualRulerOverlay {
     // 1cm ≈ 37.8 page units -> minor tick every 0.2cm (7.56 page units)
     const stepPage = 37.795 / 5;
     const totalSteps = Math.floor(this.state.length / stepPage);
+    ctx.beginPath();
     for (let i = 0; i <= totalSteps; i++) {
       const x = i * stepPage * z;
       const major = i % 5 === 0;
       const tickLen = major ? Math.min(13, h * 0.28) : Math.min(7, h * 0.16);
-      ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, tickLen);
       ctx.moveTo(x, h);
       ctx.lineTo(x, h - tickLen);
-      ctx.stroke();
-      if (major && i > 0 && x < w - 18) {
-        ctx.fillText(String(i / 5), x + 2, tickLen + 8);
+    }
+    ctx.stroke();
+    const majorTickLen = Math.min(13, h * 0.28);
+    for (let i = 5; i <= totalSteps; i += 5) {
+      const x = i * stepPage * z;
+      if (x < w - 18) {
+        ctx.fillText(String(i / 5), x + 2, majorTickLen + 8);
       }
     }
   }

@@ -3,7 +3,7 @@ import { Item, Point, localPoint, uid } from './model';
 const SEGMENT_LENGTH=3;
 let geometryWarningShown=false;
 type Chunk={a:Pair;b:Pair;ring:Pair[]};
-type ChunkIndex={points:Item['points'];half:number;cells:Map<string,Chunk[]>};
+type ChunkIndex={points:Item['points'];half:number;cells:Map<string,Chunk[]>;minCellX:number;maxCellX:number;minCellY:number;maxCellY:number};
 const chunkIndexes=new WeakMap<Item,ChunkIndex>();
 const geometry=new WeakMap<Item,{outline:number[][];ink:MultiPolygon;visible:MultiPolygon;masks:Item['eraseMasks'];frozen:Item['frozenInk']}>();
 
@@ -17,19 +17,28 @@ function frozenGeometry(rings:Pair[][]):MultiPolygon{
 function standardMask(o:Item,center:Pair,r:number,half:number):MultiPolygon{
   const cellSize=48;let index=chunkIndexes.get(o);
   if(!index||index.points!==o.points||index.half!==half){
-    const cells=new Map<string,Chunk[]>(),add=(chunk:Chunk)=>{const xs=chunk.ring.map(p=>p[0]),ys=chunk.ring.map(p=>p[1]);for(let x=Math.floor(Math.min(...xs)/cellSize);x<=Math.floor(Math.max(...xs)/cellSize);x++)for(let y=Math.floor(Math.min(...ys)/cellSize);y<=Math.floor(Math.max(...ys)/cellSize);y++){const key=`${x},${y}`,bucket=cells.get(key)??[];bucket.push(chunk);cells.set(key,bucket);}};
+    let minCellX=Infinity,maxCellX=-Infinity,minCellY=Infinity,maxCellY=-Infinity;
+    const cells=new Map<string,Chunk[]>(),add=(chunk:Chunk)=>{
+      let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
+      for(const p of chunk.ring){if(p[0]<x0)x0=p[0];if(p[0]>x1)x1=p[0];if(p[1]<y0)y0=p[1];if(p[1]>y1)y1=p[1];}
+      const cx0=Math.floor(x0/cellSize),cx1=Math.floor(x1/cellSize),cy0=Math.floor(y0/cellSize),cy1=Math.floor(y1/cellSize);
+      if(cx0<minCellX)minCellX=cx0;if(cx1>maxCellX)maxCellX=cx1;if(cy0<minCellY)minCellY=cy0;if(cy1>maxCellY)maxCellY=cy1;
+      for(let x=cx0;x<=cx1;x++)for(let y=cy0;y<=cy1;y++){const key=`${x},${y}`,bucket=cells.get(key)??[];bucket.push(chunk);cells.set(key,bucket);}
+    };
     let cursor:Pair|undefined,start:Pair|undefined,remaining=SEGMENT_LENGTH;
     const segment=(a:Pair,b:Pair)=>{const length=Math.hypot(b[0]-a[0],b[1]-a[1]);if(length<1e-4)return;const dx=(b[0]-a[0])/length,dy=(b[1]-a[1])/length;add({a,b,ring:[[a[0]-dy*half,a[1]+dx*half],[b[0]-dy*half,b[1]+dx*half],[b[0]+dy*half,b[1]-dx*half],[a[0]+dy*half,a[1]-dx*half]]});};
     for(const p of o.points??[]){if(!cursor){cursor=start=[p[0],p[1]];continue;}let length=Math.hypot(p[0]-cursor[0],p[1]-cursor[1]);while(length>1e-7){const step=Math.min(length,remaining),end:Pair=[cursor[0]+(p[0]-cursor[0])*step/length,cursor[1]+(p[1]-cursor[1])*step/length];cursor=end;remaining-=step;if(remaining<1e-7){segment(start!,end);start=end;remaining=SEGMENT_LENGTH;}length=Math.hypot(p[0]-cursor[0],p[1]-cursor[1]);}}if(start&&cursor)segment(start,cursor);
-    index={points:o.points,half,cells};chunkIndexes.set(o,index);
+    index={points:o.points,half,cells,minCellX,maxCellX,minCellY,maxCellY};chunkIndexes.set(o,index);
   }
-  const reach=r+half/2,minX=Math.floor((center[0]-reach)/cellSize),maxX=Math.floor((center[0]+reach)/cellSize),minY=Math.floor((center[1]-reach)/cellSize),maxY=Math.floor((center[1]+reach)/cellSize),candidates=new Set<Chunk>();
+  const reach=r+half/2;
+  if(!index.cells.size||!Number.isFinite(reach)||!Number.isFinite(center[0])||!Number.isFinite(center[1]))return[];
+  const minX=Math.max(index.minCellX,Math.floor((center[0]-reach)/cellSize)),maxX=Math.min(index.maxCellX,Math.floor((center[0]+reach)/cellSize)),minY=Math.max(index.minCellY,Math.floor((center[1]-reach)/cellSize)),maxY=Math.min(index.maxCellY,Math.floor((center[1]+reach)/cellSize)),candidates=new Set<Chunk>();
   for(let x=minX;x<=maxX;x++)for(let y=minY;y<=maxY;y++)for(const chunk of index.cells.get(`${x},${y}`)??[])candidates.add(chunk);
   const hit=[...candidates].filter(chunk=>distance(center,chunk.a,chunk.b)<=reach).map(chunk=>chunk.ring);
   return hit.map(ring=>[ring]);
 }
 /** Cheap local-space rejection before building outlines or running polygon clipping. */
-export function eraserMayTouch(o:Item,point:Point,radius:number){const[x,y]=localPoint(o,point[0],point[1]),rx=radius*o.bw/Math.max(.001,o.w),ry=radius*o.bh/Math.max(.001,o.h);return x>=-rx&&y>=-ry&&x<=o.bw+rx&&y<=o.bh+ry;}
+export function eraserMayTouch(o:Item,point:Point,radius:number){const[x,y]=localPoint(o,point[0],point[1]),rx=radius*o.bw/Math.max(.001,Math.abs(o.w)),ry=radius*o.bh/Math.max(.001,Math.abs(o.h));return x>=-rx&&y>=-ry&&x<=o.bw+rx&&y<=o.bh+ry;}
 /** Freeze the original stroke and remove polygons, never recompute a fragment's tips. */
 export function eraseStroke(o:Item,point:Point,radius:number,standard:boolean,whole:boolean,outline:number[][]):boolean{
   try{
@@ -43,7 +52,7 @@ export function eraseStroke(o:Item,point:Point,radius:number,standard:boolean,wh
   if(whole)return true;
   let masks:MultiPolygon=[[disk]];
   if(standard){
-    const center=localPoint(o,point[0],point[1]),r=radius*Math.max(o.bw/o.w,o.bh/o.h),half=(o.width??3)*2+2;
+    const center=localPoint(o,point[0],point[1]),r=radius*Math.max(o.bw/Math.max(.001,Math.abs(o.w)),o.bh/Math.max(.001,Math.abs(o.h))),half=(o.width??3)*2+2;
     // Segment selection cannot remove ink outside the cursor footprint.
     const chunks=standardMask(o,center,r,half);if(chunks.length)masks=intersection(chunks,[[disk]]);
   }
@@ -63,10 +72,16 @@ export function splitErasedStroke(o:Item,outline:number[][]):Item[]{
   if(outline.length<3||!o.frozenInk&&!o.eraseMasks?.length)return[o];
   const ink:MultiPolygon=o.frozenInk?frozenGeometry(o.frozenInk):union([outline.map(p=>[p[0],p[1]] as Pair)]),visible=o.eraseMasks?.length?difference(ink,o.eraseMasks):ink;
   if(visible.length<2)return[o];
-  const sx=o.w/o.bw,sy=o.h/o.bh,angle=o.rotation*Math.PI/180,cos=Math.cos(angle),sin=Math.sin(angle);
+  const sx=o.w/Math.max(.001,o.bw),sy=o.h/Math.max(.001,o.bh),angle=o.rotation*Math.PI/180,cos=Math.cos(angle),sin=Math.sin(angle);
   return visible.map(polygon=>{
-    const vertices=polygon.flat(),xs=vertices.map(p=>p[0]),ys=vertices.map(p=>p[1]);
-    const left=Math.min(...xs),top=Math.min(...ys),bw=Math.max(.001,Math.max(...xs)-left),bh=Math.max(.001,Math.max(...ys)-top),w=bw*sx,h=bh*sy;
+    let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+    for(const ring of polygon){
+      for(const p of ring){
+        if(p[0]<left)left=p[0];if(p[0]>right)right=p[0];
+        if(p[1]<top)top=p[1];if(p[1]>bottom)bottom=p[1];
+      }
+    }
+    const bw=Math.max(.001,right-left),bh=Math.max(.001,bottom-top),w=bw*sx,h=bh*sy;
     const dx=(left+bw/2)*sx-o.w/2,dy=(top+bh/2)*sy-o.h/2;
     const shifted=polygon.map(ring=>ring.map(p=>[p[0]-left,p[1]-top] as Pair));
     return{...o,id:uid(),group:undefined,x:o.x+o.w/2+dx*cos-dy*sin-w/2,y:o.y+o.h/2+dx*sin+dy*cos-h/2,w,h,bw,bh,points:o.points?.map(p=>[p[0]-left,p[1]-top,p[2]] as Point),pdfMarkup:o.pdfMarkup?{...o.pdfMarkup,quadPoints:o.pdfMarkup.quadPoints?.map(p=>[p[0]-left,p[1]-top,p[2]] as Point)}:undefined,frozenInk:shifted,eraseMasks:undefined};

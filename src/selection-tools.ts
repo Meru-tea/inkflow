@@ -80,12 +80,11 @@ export function computeMoveSnap(
   others: Item[],
   dx: number,
   dy: number,
-  opts: { zoom: number; gridSnap?: boolean; spacing?: number; smartGuides?: boolean },
+  opts: { zoom: number; gridSnap?: boolean; spacing?: number; smartGuides?: boolean; otherBounds?: readonly Rect[]; movingBounds?: Rect },
 ): { dx: number; dy: number; guides: AlignmentGuide[] } {
-  const rawBounds = combinedBounds(moving);
+  const rawBounds = opts.movingBounds ?? combinedBounds(moving);
   if (!rawBounds) return { dx, dy, guides: [] };
 
-  const movingIds = new Set(moving.map(o => o.id));
   const useSmart = opts.smartGuides ?? true;
   const threshold = 6 / Math.max(0.05, opts.zoom || 1);
 
@@ -102,16 +101,22 @@ export function computeMoveSnap(
   let snapTargetY: number | undefined;
   let bestAbsY = Infinity;
 
-  const otherBounds: Rect[] = [];
+  let otherBounds: readonly Rect[] = [];
   if (useSmart) {
+    if (opts.otherBounds) {
+      otherBounds = opts.otherBounds;
+    } else {
+      const movingIds = new Set(moving.map(o => o.id));
+      const computed: Rect[] = [];
+      for (const o of others) {
+        if (!movingIds.has(o.id)) computed.push(itemAABB(o, 0));
+      }
+      otherBounds = computed;
+    }
     const mXs = [curX, curX + curW, curX + curW / 2];
     const mYs = [curY, curY + curH, curY + curH / 2];
 
-    for (const o of others) {
-      if (movingIds.has(o.id)) continue;
-      const b = itemAABB(o, 0);
-      otherBounds.push(b);
-
+    for (const b of otherBounds) {
       const oXs = [b.x, b.x + b.w, b.x + b.w / 2];
       for (const mx of mXs) {
         for (const ox of oXs) {

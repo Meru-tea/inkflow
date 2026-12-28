@@ -22,18 +22,29 @@ export function multiQuadLineSegments(o: Item): [number, number][][] | null {
 }
 
 export class Renderer {
-  private outlines=new BudgetCache<Item,{points:Item['points'];key:string;outline:number[][]}>(24*1024*1024);
-  private outlineKey(o:Item){return `${o.width}:${o.pen}:${JSON.stringify(o.ink)}`;}
-  cacheOutline(o:Item,outline:number[][]){this.outlines.set(o,{points:o.points,key:this.outlineKey(o),outline},outline.length*48);}
+  private outlines=new BudgetCache<Item,{points:Item['points'];key:string;outline:number[][];path?:Path2D}>(24*1024*1024);
+  private outlineKey(o:Item){
+    const p=o.ink;
+    return `${o.width??3}:${o.pen??''}:${p?`${p.sensitivity},${p.flatness},${p.stability},${p.reduceLatency?1:0}`:''}`;
+  }
+  private buildPath2D(pts:number[][]):Path2D|undefined{
+    if(typeof Path2D==='undefined'||!pts.length)return undefined;
+    const p=new Path2D();
+    p.moveTo(pts[0][0],pts[0][1]);
+    for(let i=1;i<pts.length;i++)p.lineTo(pts[i][0],pts[i][1]);
+    p.closePath();
+    return p;
+  }
+  cacheOutline(o:Item,outline:number[][]){this.outlines.set(o,{points:o.points,key:this.outlineKey(o),outline,path:this.buildPath2D(outline)},outline.length*48);}
   private clips=new BudgetCache<Item,{masks:Item['eraseMasks'];ink:Item['frozenInk'];path:Path2D;inkPath?:Path2D}>(16*1024*1024);
   cacheClip(o:Item,clip:string){this.clips.set(o,{masks:o.eraseMasks,ink:o.frozenInk,path:new Path2D(clip)},clip.length*4);}
   private clip(o:Item){let cached=this.clips.get(o);if(cached&&cached.masks===o.eraseMasks&&cached.ink===o.frozenInk)return cached;
     // Two intersecting clips avoid polygon boolean operations on the UI thread.
     const clip=erasureClipPath({...o,frozenInk:undefined}),ink=o.frozenInk?.map(ring=>ring.map((p,i)=>`${i?'L':'M'}${p[0]},${p[1]}`).join(' ')+'Z').join(' '),entry={masks:o.eraseMasks,ink:o.frozenInk,path:new Path2D(clip),inkPath:ink?new Path2D(ink):undefined};this.clips.set(o,entry,(clip.length+(ink?.length??0))*4);return entry;
   }
-  strokeOutline(o:Item){
-    if(o.frozenInk)return o.frozenInk[0];
-    const cached=this.outlines.get(o),key=this.outlineKey(o);if(cached&&cached.points===o.points&&cached.key===key)return cached.outline;
+  private strokeOutlineEntry(o:Item){
+    const cached=this.outlines.get(o),key=this.outlineKey(o);
+    if(cached&&cached.points===o.points&&cached.key===key)return cached;
     const profile=o.ink;
     const stability=profile?.reduceLatency===false?Math.max(profile?.stability??0,25):(profile?.stability??0);
     const outline=buildStrokeOutline(o.points??[],{
@@ -43,16 +54,35 @@ export class Renderer {
       stability,
       pen:o.pen,
     });
-    this.cacheOutline(o,outline);return outline;
+    const entry={points:o.points,key,outline,path:this.buildPath2D(outline)};
+    this.outlines.set(o,entry,outline.length*48);
+    return entry;
+  }
+  strokeOutline(o:Item){
+    if(o.frozenInk?.length)return o.frozenInk[0];
+    return this.strokeOutlineEntry(o).outline;
+  }
+  private tapeOutlines=new BudgetCache<Item,{points:Item['points'];width:number;outline:number[][];path?:Path2D}>(4*1024*1024);
+  private tapeOutlineEntry(o:Item){
+    const width=o.width??24,cached=this.tapeOutlines.get(o);
+    if(cached&&cached.points===o.points&&cached.width===width)return cached;
+    const outline=getStroke(o.points??[],{size:width,thinning:0,simulatePressure:false});
+    const entry={points:o.points,width,outline,path:this.buildPath2D(outline)};
+    this.tapeOutlines.set(o,entry,outline.length*48+128);
+    return entry;
   }
   images = new Map<string, Promise<HTMLImageElement>>();
   loadedImages = new BudgetCache<string, HTMLImageElement>(64*1024*1024);
   private generation=0;
   private paperTiles=new BudgetCache<string,HTMLCanvasElement>(1024*1024,canvas=>{canvas.width=canvas.height=1;});
   private pencilTiles=new BudgetCache<string,HTMLCanvasElement>(512*1024,canvas=>{canvas.width=canvas.height=1;});
-  private textLayouts=new BudgetCache<Item,{key:string;lines:string[]}>(4*1024*1024);
+  private pencilPatterns=new WeakMap<CanvasRenderingContext2D,Map<string,CanvasPattern>>();
+  private textLayouts=new BudgetCache<string,{key:string;lines:string[]}>(4*1024*1024);
   private pencilPattern(ctx:CanvasRenderingContext2D,color:string):CanvasPattern|null{
     if(typeof document==='undefined')return null;
+    let perCtx=this.pencilPatterns.get(ctx);
+    const existing=perCtx?.get(color);
+    if(existing)return existing;
     let tile=this.pencilTiles.get(color);
     if(!tile){
       const size=32;
@@ -74,10 +104,24 @@ export class Renderer {
       }
       this.pencilTiles.set(color,tile,size*size*4);
     }
-    return ctx.createPattern(tile,'repeat');
+    const pat=ctx.createPattern(tile,'repeat');
+    if(pat){
+      if(!perCtx){perCtx=new Map();this.pencilPatterns.set(ctx,perCtx);}
+      if(perCtx.size>=32)perCtx.clear();
+      perCtx.set(color,pat);
+    }
+    return pat;
   }
-  private textLines(ctx:CanvasRenderingContext2D,o:Item){const text=o.text??'',key=`${ctx.font}:${o.bw}:${text}`,cached=this.textLayouts.get(o);if(cached?.key===key)return cached.lines;const lines=wrapText(text,Math.max(1,o.bw-16),t=>ctx.measureText(t).width);this.textLayouts.set(o,{key,lines},512+key.length*2+lines.reduce((sum,line)=>sum+line.length*2,0));return lines;}
-  clear() { this.generation++;this.images.clear();this.loadedImages.clear();this.outlines.clear();this.clips.clear();this.paperTiles.clear();this.pencilTiles.clear();this.textLayouts.clear(); }
+  private cachedWrap(id:string,ctx:CanvasRenderingContext2D,text:string,maxWidth:number):string[]{
+    const width=Math.max(1,maxWidth),key=`${ctx.font}:${width.toFixed(1)}:${text}`;
+    const cached=this.textLayouts.get(id);
+    if(cached?.key===key)return cached.lines;
+    const lines=wrapText(text,width,t=>ctx.measureText(t).width);
+    this.textLayouts.set(id,{key,lines},256+key.length*2+lines.reduce((sum,line)=>sum+line.length*2,0));
+    return lines;
+  }
+  private textLines(ctx:CanvasRenderingContext2D,o:Item){return this.cachedWrap(o.id,ctx,o.text??'',o.bw-16);}
+  clear() { this.generation++;this.images.clear();this.loadedImages.clear();this.outlines.clear();this.tapeOutlines.clear();this.clips.clear();this.paperTiles.clear();this.pencilTiles.clear();this.pencilPatterns=new WeakMap();this.textLayouts.clear(); }
   cachedImage(key:string){return this.loadedImages.get(key);}
   image(key: string, book: Notebook): Promise<HTMLImageElement> {
     const loaded=this.loadedImages.get(key);if(loaded)return Promise.resolve(loaded);
@@ -155,8 +199,9 @@ export class Renderer {
       }
       if(o.pen==='pencil'){const pat=this.pencilPattern(ctx,o.color);if(pat)ctx.fillStyle=pat;}
       if(o.frozenInk){const cached=this.clip(o);ctx.fill(cached.inkPath??cached.path,'evenodd');ctx.restore();return;}
-      const pts = this.strokeOutline(o);
-      if (pts.length) { ctx.beginPath(); ctx.moveTo(pts[0][0],pts[0][1]); for (let i=1;i<pts.length;i++) ctx.lineTo(pts[i][0],pts[i][1]); ctx.closePath(); ctx.fill(); }
+      const entry = this.strokeOutlineEntry(o);
+      if (entry.path) { ctx.fill(entry.path); }
+      else if (entry.outline.length) { ctx.beginPath(); ctx.moveTo(entry.outline[0][0],entry.outline[0][1]); for (let i=1;i<entry.outline.length;i++) ctx.lineTo(entry.outline[i][0],entry.outline[i][1]); ctx.closePath(); ctx.fill(); }
     } else if (o.kind==='image' && img) {
       if(o.flipX||o.flipY){ctx.translate(o.flipX?w:0,o.flipY?h:0);ctx.scale(o.flipX?-1:1,o.flipY?-1:1);}
       const c=o.crop; if(c) ctx.drawImage(img,c.x*img.width,c.y*img.height,c.w*img.width,c.h*img.height,0,0,w,h); else ctx.drawImage(img,0,0,w,h);
@@ -169,7 +214,7 @@ export class Renderer {
         const size=o.fontSize??20;
         ctx.font=`italic ${size}px "Cambria Math", "STIX Two Math", serif`;
         ctx.fillStyle=o.color;ctx.textAlign='center';ctx.textBaseline='middle';
-        const lines=wrapText(o.text??'',Math.max(1,w-16),t=>ctx.measureText(t).width),step=size*1.3;
+        const lines=this.cachedWrap(`${o.id}:formula`,ctx,o.text??'',w-16),step=size*1.3;
         let y=h/2-((lines.length-1)*step)/2;
         for(const line of lines){ctx.fillText(line,w/2,y);y+=step;}
         ctx.restore();
@@ -203,19 +248,29 @@ export class Renderer {
         const size=o.fontSize??16,lineHeight=o.lineHeight??1.35;
         ctx.font=`${o.italic?'italic ':''}${o.bold?'bold ':''}${size}px ${o.font??'sans-serif'}`;
         ctx.fillStyle=o.color;ctx.textAlign=o.align??'center';ctx.textBaseline='middle';
-        const lines=wrapText(o.text,Math.max(1,w-16),t=>ctx.measureText(t).width),step=size*lineHeight;
+        const lines=this.cachedWrap(`${o.id}:shape`,ctx,o.text,w-16),step=size*lineHeight;
         let y=h/2-((lines.length-1)*step)/2;
         const x=ctx.textAlign==='left'?8:ctx.textAlign==='right'?w-8:w/2;
         for(const line of lines){ctx.fillText(line,x,y);y+=step;}
         ctx.restore();
       }
-    } else if(o.kind==='tape'){ctx.globalAlpha*=o.revealed?.16:1;if(o.points){const pts=getStroke(o.points,{size:o.width??24,thinning:0,simulatePressure:false});if(pts.length){ctx.beginPath();ctx.moveTo(pts[0][0],pts[0][1]);for(const p of pts.slice(1))ctx.lineTo(p[0],p[1]);ctx.closePath();ctx.fill();}}else ctx.fillRect(0,0,w,h);
+    } else if(o.kind==='tape'){
+      ctx.globalAlpha*=o.revealed?.16:1;
+      if(o.points){
+        const entry=this.tapeOutlineEntry(o);
+        if(entry.path){ctx.fill(entry.path);}
+        else if(entry.outline.length){ctx.beginPath();ctx.moveTo(entry.outline[0][0],entry.outline[0][1]);for(let i=1;i<entry.outline.length;i++)ctx.lineTo(entry.outline[i][0],entry.outline[i][1]);ctx.closePath();ctx.fill();}
+      }else ctx.fillRect(0,0,w,h);
     } else if(o.kind==='table') {
       const {rows,columns:cols}=tableSize(o);ctx.beginPath();for(let i=0;i<=rows;i++){ctx.moveTo(0,h*i/rows);ctx.lineTo(w,h*i/rows);}for(let i=0;i<=cols;i++){ctx.moveTo(w*i/cols,0);ctx.lineTo(w*i/cols,h);}ctx.stroke();
       const size=o.fontSize??16,cw=w/cols,ch=h/rows;ctx.font=`${size}px ${o.font??'sans-serif'}`;ctx.textBaseline='top';ctx.textAlign='left';
       for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+        const cellText=o.cells?.[r]?.[c]??'';
+        if(!cellText)continue;
         ctx.save();ctx.beginPath();ctx.rect(c*cw+3,r*ch+3,Math.max(0,cw-6),Math.max(0,ch-6));ctx.clip();
-        wrapText(o.cells?.[r]?.[c]??'',Math.max(1,cw-12),text=>ctx.measureText(text).width).forEach((line,i)=>ctx.fillText(line,c*cw+6,r*ch+6+i*size*1.25));ctx.restore();
+        const lines=this.cachedWrap(`${o.id}:t:${r}:${c}`,ctx,cellText,cw-12);
+        for(let i=0;i<lines.length;i++)ctx.fillText(lines[i],c*cw+6,r*ch+6+i*size*1.25);
+        ctx.restore();
       }
     } else {
       if(o.kind==='sticky') { ctx.fillStyle=o.backgroundColor??'#fff2a8';ctx.fillRect(0,0,w,h);ctx.fillStyle=o.color; }

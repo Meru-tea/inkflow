@@ -36,7 +36,7 @@ export class PDFs {
     if(this.idleTimer!==undefined)clearTimeout(this.idleTimer);this.idleTimer=undefined;this.leases.clear();this.sizes.clear();
     this.generation++;for(const task of this.renders)task.cancel();this.renders.clear();this.backgrounds.clear();
     const old=[...this.docs.values()],worker=this.worker,port=this.port;this.docs.clear();this.worker=undefined;this.port=undefined;
-    await Promise.allSettled([...old.map(async p=>(await p).cleanup()),...this.disposing]);worker?.destroy();port?.terminate();
+    await Promise.allSettled([...old.map(async p=>{const doc=await p;if(doc.loadingTask?.destroy)await doc.loadingTask.destroy();else await doc.cleanup();}),...this.disposing]);worker?.destroy();port?.terminate();
   }
   document(key: string, book: Notebook) {
     let p = this.docs.get(key);
@@ -156,8 +156,8 @@ export class PDFs {
       if(mode!=='background'){
         for(const o of sortItemsByLayer(page.items,page)){
           if(!isItemVisibleOnPage(o,page,showResolved))continue;
-          if(o.pdfNative){await nativeAnnotations.add(target,page,o,renderer);continue;}
           const layerOp=itemLayerOpacity(o,page);
+          if(o.pdfNative){await nativeAnnotations.add(target,page,o,renderer,layerOp);continue;}
           saved.annotations.push(await addObjectAnnotation(out,target,page,o,book,renderer,scale,layerOp));
           if(o.resource&&book.resources[o.resource]?.type==='image')archive.resources[o.resource]=book.resources[o.resource];
         }

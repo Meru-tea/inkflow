@@ -16,14 +16,14 @@ export interface ReviewSnapshot {
 export class ReviewModeSession {
   active = false;
   autoRehideMs = 0;
-  private snapshots = new WeakMap<Page, ReviewSnapshot>();
+  private snapshots = new Map<string, ReviewSnapshot>();
   private rehideTimers = new Map<string, number>();
 
   enter(pages: readonly Page[]): { tapesCovered: number; layersHidden: number } {
     let tapesCovered = 0;
     let layersHidden = 0;
     this.clearTimers();
-    this.snapshots = new WeakMap<Page, ReviewSnapshot>();
+    this.snapshots.clear();
     for (const page of pages) {
       const snap: ReviewSnapshot = {
         tapeRevealed: new Map(),
@@ -43,7 +43,7 @@ export class ReviewModeSession {
           layersHidden++;
         }
       }
-      this.snapshots.set(page, snap);
+      this.snapshots.set(page.id, snap);
     }
     this.active = true;
     return { tapesCovered, layersHidden };
@@ -51,8 +51,14 @@ export class ReviewModeSession {
 
   exit(pages: readonly Page[]): void {
     this.clearTimers();
+    this.restoreOriginal(pages);
+    this.snapshots.clear();
+    this.active = false;
+  }
+
+  private restoreOriginal(pages: readonly Page[]): void {
     for (const page of pages) {
-      const snap = this.snapshots.get(page);
+      const snap = this.snapshots.get(page.id);
       if (!snap) continue;
       for (const item of page.items ?? []) {
         if (item.kind === 'tape' && snap.tapeRevealed.has(item.id)) {
@@ -65,8 +71,72 @@ export class ReviewModeSession {
         }
       }
     }
-    this.snapshots = new WeakMap<Page, ReviewSnapshot>();
-    this.active = false;
+  }
+
+  /**
+   * Run a synchronous read (e.g. serialization or undo snapshot) against the canonical
+   * un-reviewed tape/layer state, then immediately restore the user's live review progress.
+   */
+  withoutReviewMutations<T>(pages: readonly Page[], fn: () => T): T {
+    if (!this.active) return fn();
+    const live = new Map<string, ReviewSnapshot>();
+    for (const page of pages) {
+      const snap = this.snapshots.get(page.id);
+      if (!snap) continue;
+      const cur: ReviewSnapshot = { tapeRevealed: new Map(), layerVisible: new Map() };
+      for (const item of page.items ?? []) {
+        if (item.kind === 'tape' && snap.tapeRevealed.has(item.id)) {
+          cur.tapeRevealed.set(item.id, Boolean(item.revealed));
+        }
+      }
+      for (const layer of page.layers ?? []) {
+        if (snap.layerVisible.has(layer.id)) {
+          cur.layerVisible.set(layer.id, layer.visible !== false);
+        }
+      }
+      live.set(page.id, cur);
+    }
+    this.restoreOriginal(pages);
+    try {
+      return fn();
+    } finally {
+      for (const page of pages) {
+        const cur = live.get(page.id);
+        if (!cur) continue;
+        for (const item of page.items ?? []) {
+          if (item.kind === 'tape' && cur.tapeRevealed.has(item.id)) {
+            item.revealed = cur.tapeRevealed.get(item.id)!;
+          }
+        }
+        for (const layer of page.layers ?? []) {
+          if (cur.layerVisible.has(layer.id)) {
+            layer.visible = cur.layerVisible.get(layer.id)!;
+          }
+        }
+      }
+    }
+  }
+
+  /** Re-apply active review masking after Undo/Redo replaces Page object instances. */
+  reapplyAfterHistory(pages: readonly Page[]): void {
+    if (!this.active) return;
+    for (const page of pages) {
+      let snap = this.snapshots.get(page.id);
+      if (!snap) {
+        snap = { tapeRevealed: new Map(), layerVisible: new Map() };
+        this.snapshots.set(page.id, snap);
+      }
+      for (const item of page.items ?? []) {
+        if (item.kind === 'tape') {
+          if (!snap.tapeRevealed.has(item.id)) snap.tapeRevealed.set(item.id, Boolean(item.revealed));
+          item.revealed = false;
+        }
+      }
+      for (const layer of page.layers ?? []) {
+        if (!snap.layerVisible.has(layer.id)) snap.layerVisible.set(layer.id, layer.visible !== false);
+        if (ANSWER_LAYER_RE.test(layer.name)) layer.visible = false;
+      }
+    }
   }
 
   /** Reveal the next still-covered tape on the given page (sorted top-to-bottom, left-to-right). */

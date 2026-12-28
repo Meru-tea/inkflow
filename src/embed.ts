@@ -11,7 +11,7 @@ import {
 import { Notebook, Page, ViewportBookmark, NOTEBOOK_EXTENSIONS, isInfiniteBook, isNotebookExtension, isPdfExtension, parseBook } from './model';
 import { Rect, clampInfiniteZoom, contentBounds, renderInfiniteExportCanvas } from './infinite';
 import { PDFs } from './pdf';
-import { readPdfSidecar } from './pdf-sidecar';
+import { readPdfSidecar, statPdfSidecarMtime } from './pdf-sidecar';
 import { Renderer } from './render';
 import { icon } from './icons';
 
@@ -210,6 +210,31 @@ interface CacheRecord {
   entry: EmbedCacheEntry;
   bytes: number;
   path: string;
+  versionKey: string;
+}
+
+function scopeBookResources(book: Notebook, scope: string): void {
+  const keys = Object.keys(book.resources);
+  if (!keys.length) return;
+  const map = new Map<string, string>();
+  const nextResources: Notebook['resources'] = {};
+  for (const k of keys) {
+    const scoped = `${scope}::${k}`;
+    map.set(k, scoped);
+    nextResources[scoped] = book.resources[k];
+  }
+  book.resources = nextResources;
+  for (const page of book.pages) {
+    if (page.background && map.has(page.background.resource)) {
+      page.background = { ...page.background, resource: map.get(page.background.resource)! };
+    }
+    for (const o of page.items) {
+      if (o.resource && map.has(o.resource)) o.resource = map.get(o.resource)!;
+      if (o.pdfNative && map.has(o.pdfNative.resource)) {
+        o.pdfNative = { ...o.pdfNative, resource: map.get(o.pdfNative.resource)! };
+      }
+    }
+  }
 }
 
 export class PenbookEmbedManager {
@@ -218,6 +243,7 @@ export class PenbookEmbedManager {
   private plugin?: EmbedPluginHost;
   private cache = new Map<string, CacheRecord>();
   private cacheBytes = 0;
+  private sidecarEpochs = new Map<string, number>();
   private inFlight = new Map<string, Promise<EmbedCacheEntry>>();
   private mountedByPath = new Map<string, Set<PenbookEmbedChild>>();
   private activeChildren = new Set<PenbookEmbedChild>();
@@ -231,6 +257,23 @@ export class PenbookEmbedManager {
     if (plugin) {
       this.plugin = plugin;
       this.pdfs = new PDFs(p => plugin.asset(p), path => this.readVaultBinary(plugin.app, path));
+    }
+  }
+
+  notifyPdfSidecarChanged(pdfPath: string): void {
+    if (this.disposed) return;
+    const norm = normalizePath(pdfPath);
+    this.sidecarEpochs.set(norm, (this.sidecarEpochs.get(norm) ?? 0) + 1);
+    for (const [k, rec] of this.cache) {
+      if (normalizePath(rec.path) === norm) {
+        this.cache.delete(k);
+        this.cacheBytes -= rec.bytes;
+      }
+    }
+    for (const [trackedPath, set] of this.mountedByPath) {
+      if (normalizePath(trackedPath) === norm) {
+        for (const child of [...set]) void child.refresh();
+      }
     }
   }
   private async readVaultBinary(app: App, vaultPath: string): Promise<Uint8Array> {
@@ -426,8 +469,14 @@ export class PenbookEmbedManager {
     this.containerEpochs.set(container, epoch);
     const normSubpath = cleanSubpath(subpath);
     const mtime = file.stat?.mtime ?? 0;
+    const isPdf = isPdfExtension(file.extension);
+    const normPath = normalizePath(file.path);
+    const sidecarMtime = isPdf ? await statPdfSidecarMtime(app, file.path, this.plugin?.settings?.pdfAnnotationFolder) : 0;
+    if (this.disposed || this.containerEpochs.get(container) !== epoch) return;
+    const sidecarRev = isPdf ? (this.sidecarEpochs.get(normPath) ?? 0) : 0;
+    const versionKey = isPdf ? `${mtime}:${sidecarMtime}:${sidecarRev}` : String(mtime);
     const showResolved = Boolean(this.plugin?.settings?.showResolved);
-    const key = `${file.path}:${mtime}:${normSubpath}:${showResolved ? '1' : '0'}`;
+    const key = `${file.path}:${versionKey}:${normSubpath}:${showResolved ? '1' : '0'}`;
 
     try {
       let entry = this.getCache(key);
@@ -436,7 +485,7 @@ export class PenbookEmbedManager {
         if (!task) {
           task = this.renderCacheEntry(app, file, normSubpath, mtime, showResolved)
             .then(rendered => {
-              if (!this.disposed) this.setCache(key, file.path, rendered);
+              if (!this.disposed) this.setCache(key, file.path, versionKey, rendered);
               return rendered;
             })
             .finally(() => {
@@ -542,17 +591,20 @@ export class PenbookEmbedManager {
     }
 
     const isPdf = isPdfExtension(file.extension);
+    const normPath = normalizePath(file.path);
+    const resourceScope = `${normPath}:${mtime}`;
     let book: Notebook;
     if (isPdf) {
       const saved = await readPdfSidecar(app, file.path, this.plugin?.settings?.pdfAnnotationFolder);
       if (saved) {
         book = parseBook(saved);
         const pdfResources = Object.values(book.resources).filter(r => r.type === 'pdf' && r.vaultPath);
-        if (pdfResources.length === 1) pdfResources[0].vaultPath = normalizePath(file.path);
+        if (pdfResources.length === 1) pdfResources[0].vaultPath = normPath;
+        scopeBookResources(book, resourceScope);
       } else {
         const numMatch = /^p?(\d+)$/i.exec(normSubpath);
         const pageNum = Math.max(1, numMatch ? Number.parseInt(numMatch[1], 10) : 1);
-        const resKey = 'pdf-src';
+        const resKey = `pdf-src:${resourceScope}`;
         const shellBook: Notebook = {
           format: 'inkflow',
           version: 1,
@@ -570,7 +622,7 @@ export class PenbookEmbedManager {
               mime: 'application/pdf',
               data: '',
               size: file.stat?.size ?? 0,
-              vaultPath: normalizePath(file.path),
+              vaultPath: normPath,
             },
           },
         };
@@ -604,6 +656,7 @@ export class PenbookEmbedManager {
     } else {
       const raw = await app.vault.read(file);
       book = parseBook(raw);
+      scopeBookResources(book, resourceScope);
     }
 
     const target = resolveEmbedTarget(book, normSubpath);
@@ -637,9 +690,9 @@ export class PenbookEmbedManager {
     return rec.entry;
   }
 
-  private setCache(key: string, filePath: string, entry: EmbedCacheEntry): void {
+  private setCache(key: string, filePath: string, versionKey: string, entry: EmbedCacheEntry): void {
     for (const [k, rec] of this.cache) {
-      if (rec.path === filePath && rec.entry.mtime !== entry.mtime) {
+      if (rec.path === filePath && rec.versionKey !== versionKey) {
         this.cache.delete(k);
         this.cacheBytes -= rec.bytes;
       }
@@ -651,7 +704,7 @@ export class PenbookEmbedManager {
     }
     const bytes = Math.max(1024, entry.dataUrl.length * 2);
     if (bytes > MAX_CACHE_BYTES) return;
-    this.cache.set(key, { entry, bytes, path: filePath });
+    this.cache.set(key, { entry, bytes, path: filePath, versionKey });
     this.cacheBytes += bytes;
 
     while (this.cache.size > MAX_CACHE_ENTRIES || this.cacheBytes > MAX_CACHE_BYTES) {
@@ -668,6 +721,7 @@ export class PenbookEmbedManager {
     this.registered = false;
     this.inFlight.clear();
     this.cache.clear();
+    this.sidecarEpochs.clear();
     this.cacheBytes = 0;
     for (const child of [...this.activeChildren]) {
       child.unload();
